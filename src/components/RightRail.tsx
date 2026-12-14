@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type RefObject } from 'react';
-import { Check, Copy, Link2, LogOut, MessageCircle, RotateCcw } from 'lucide-react';
+import { Check, Copy, Link2, LogOut, Mail, MessageCircle, Package, RotateCcw } from 'lucide-react';
 import {
   buildBuyerInviteUrl,
   buildWhatsAppCartMessage,
@@ -34,6 +34,7 @@ interface RightRailProps {
   myClaimedDrops: ProductDropItem[];
   drafts: BookDraftItem[];
   publishingDraftId: string | null;
+  adminUnreadInboxCount?: number;
   nameInputRef?: RefObject<HTMLInputElement | null>;
   onSelectGroup: (groupId: DropGroupId) => void;
   onGoHome: () => void;
@@ -46,6 +47,8 @@ interface RightRailProps {
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onOpenWhatsAppModal: () => void;
   onOpenCheckout?: () => void;
+  onOpenAdminInbox?: () => void;
+  onOpenAdminOrders?: () => void;
   onSwitchRole: (role: UserRole) => void;
   onJumpToDrop: (dropId: string) => void;
   onOpenAddDraft: () => void;
@@ -73,6 +76,7 @@ export function RightRail({
   myClaimedDrops,
   drafts,
   publishingDraftId,
+  adminUnreadInboxCount = 0,
   nameInputRef,
   onSelectGroup,
   onGoHome,
@@ -81,6 +85,8 @@ export function RightRail({
   onSaveHostWhatsapp,
   onOpenWhatsAppModal,
   onOpenCheckout,
+  onOpenAdminInbox,
+  onOpenAdminOrders,
   onSwitchRole,
   onJumpToDrop,
   onOpenAddDraft,
@@ -285,6 +291,36 @@ export function RightRail({
                     Buyer Preview
                   </button>
                 </div>
+
+                {activeRole === 'admin' && (onOpenAdminOrders || onOpenAdminInbox) && (
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    {onOpenAdminOrders && (
+                      <button
+                        type="button"
+                        onClick={onOpenAdminOrders}
+                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 whitespace-nowrap"
+                      >
+                        <Package className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                        <span>Orders</span>
+                      </button>
+                    )}
+                    {onOpenAdminInbox && (
+                      <button
+                        type="button"
+                        onClick={onOpenAdminInbox}
+                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 whitespace-nowrap"
+                      >
+                        <Mail className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                        <span>Inbox</span>
+                        {adminUnreadInboxCount > 0 && (
+                          <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                            {adminUnreadInboxCount > 9 ? '9+' : adminUnreadInboxCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

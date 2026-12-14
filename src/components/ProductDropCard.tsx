@@ -283,12 +283,23 @@ export function ProductDropCard({
       return <span className="font-medium text-zinc-900">Available</span>;
     }
     if (holdStatus.state === 'confirmed') {
+      const stageSuffix =
+        drop.fulfillmentStatus === 'shipped'
+          ? drop.trackingCode
+            ? ` · Shipped (${drop.courierName ? `${drop.courierName} ` : ''}${drop.trackingCode})`
+            : ' · Shipped'
+          : drop.fulfillmentStatus === 'packed'
+            ? ' · Packed'
+            : '';
       return (
         <span className="font-medium text-[#15803D]">
           {isClaimedByMe ? (
-            'Purchased by you'
+            <>Purchased by you{stageSuffix}</>
           ) : (
-            <>Sold to {renderCustomerName(drop.claimedById, drop.claimedBy)}</>
+            <>
+              Sold to {renderCustomerName(drop.claimedById, drop.claimedBy)}
+              {stageSuffix}
+            </>
           )}
         </span>
       );

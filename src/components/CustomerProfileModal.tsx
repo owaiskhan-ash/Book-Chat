@@ -14,6 +14,7 @@ import {
   formatPrice,
   getHoldStatus,
   MAX_MESSAGE_LENGTH,
+  resolveFulfillmentStatus,
   validateWhatsAppNumber,
   type ChatMessageItem,
   type CustomerHistorySummary,
@@ -40,6 +41,7 @@ interface CustomerProfileModalProps {
     text: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onDeletePrivateMessage: (messageId: string) => Promise<void>;
+  onOpenMessagesTab?: (customerId: string) => void;
   onClose: () => void;
 }
 
@@ -71,6 +73,7 @@ export function CustomerProfileModal({
   nowMs,
   onSendPrivateMessage,
   onDeletePrivateMessage,
+  onOpenMessagesTab,
   onClose,
 }: CustomerProfileModalProps) {
   const [activeTab, setActiveTab] = useState<'history' | 'messages'>('history');
@@ -97,8 +100,9 @@ export function CustomerProfileModal({
   useEffect(() => {
     if (customer && activeTab === 'messages') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      onOpenMessagesTab?.(customer.userId);
     }
-  }, [activeTab, customer, directMessages.length]);
+  }, [activeTab, customer, directMessages.length, onOpenMessagesTab]);
 
   if (!customer) return null;
 
@@ -274,6 +278,7 @@ export function CustomerProfileModal({
               <div className="space-y-2.5">
                 {summary.purchases.map((record) => {
                   const hold = getHoldStatus(record.drop, nowMs);
+                  const fulfillment = resolveFulfillmentStatus(record.drop);
                   const ts = record.drop.claimedAt ?? record.drop.createdAt;
                   return (
                     <div
@@ -314,23 +319,40 @@ export function CustomerProfileModal({
                           </p>
                           <p
                             className={`mt-0.5 text-[11px] font-medium ${
-                              hold.state === 'confirmed'
-                                ? 'text-[#15803D]'
-                                : hold.state === 'expired'
-                                  ? 'text-amber-700'
-                                  : 'text-zinc-600'
+                              fulfillment === 'shipped'
+                                ? 'text-zinc-900'
+                                : fulfillment === 'packed'
+                                  ? 'text-sky-700'
+                                  : hold.state === 'confirmed'
+                                    ? 'text-[#15803D]'
+                                    : hold.state === 'expired'
+                                      ? 'text-amber-700'
+                                      : 'text-zinc-600'
                             }`}
                           >
-                            {hold.state === 'confirmed'
-                              ? 'Confirmed'
-                              : hold.state === 'expired'
-                                ? 'Hold expired'
-                                : hold.state === 'active'
-                                  ? `${hold.formatted} hold`
-                                  : 'Reserved'}
+                            {fulfillment === 'shipped'
+                              ? 'Shipped'
+                              : fulfillment === 'packed'
+                                ? 'Packed'
+                                : hold.state === 'confirmed'
+                                  ? 'Paid'
+                                  : hold.state === 'expired'
+                                    ? 'Hold expired'
+                                    : hold.state === 'active'
+                                      ? `${hold.formatted} hold`
+                                      : 'Reserved'}
                           </p>
                         </div>
                       </div>
+
+                      {record.drop.trackingCode && (
+                        <p className="mt-1.5 font-mono text-[11px] text-zinc-600">
+                          Tracking:{' '}
+                          {[record.drop.courierName, record.drop.trackingCode]
+                            .filter(Boolean)
+                            .join(' ')}
+                        </p>
+                      )}
 
                       {record.delivery &&
                         (record.delivery.shippingAddress ||

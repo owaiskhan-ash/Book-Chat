@@ -11,21 +11,27 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
+  setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
+  countUnreadAdminThreads,
   countUnreadDirectMessages,
   DROP_GROUPS,
   isSupportedCurrency,
   isValidAgeGroup,
   isValidBookCondition,
+  isValidFulfillmentStatus,
   isValidHoldMinutes,
   MAX_MESSAGE_LENGTH,
   sanitizeDisplayName,
   sortDirectMessages,
+  sortDirectMessageThreads,
   summarizeCustomerPurchases,
+  truncateThreadPreview,
   type AgeGroup,
   type BookCondition,
   type CurrencyCode,
@@ -33,8 +39,10 @@ import {
   type CustomerPurchaseRecord,
   type DeliveryDetailsItem,
   type DirectMessageItem,
+  type DirectMessageThreadItem,
   type HoldMinutes,
   type ProductDropItem,
+  type UserRole,
 } from '../shared/dropEngine';
 
 export interface SelectedCustomer {
@@ -95,6 +103,57 @@ function mapDirectMessageDoc(
     text: String(data.text ?? ''),
     createdAt: toMillis(data.createdAt),
   };
+}
+
+async function syncDmThreadIndex(params: {
+  customerId: string;
+  customerName: string;
+  lastMessageText: string;
+  lastSenderRole: UserRole;
+}) {
+  const threadRef = doc(db, 'dmThreads', params.customerId);
+  const safeCustomerName = sanitizeDisplayName(params.customerName, 'Customer');
+  const preview = truncateThreadPreview(params.lastMessageText);
+
+  try {
+    if (params.lastSenderRole === 'admin') {
+      await updateDoc(threadRef, {
+        customerName: safeCustomerName,
+        lastMessageText: preview,
+        lastSenderRole: 'admin',
+        lastMessageAt: serverTimestamp(),
+        adminLastReadAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(threadRef, {
+        customerName: safeCustomerName,
+        lastMessageText: preview,
+        lastSenderRole: 'buyer',
+        lastMessageAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Document does not exist yet - create it
+    try {
+      const payload: Record<string, unknown> = {
+        customerId: params.customerId,
+        inboxKey: 'admin',
+        customerName: safeCustomerName,
+        lastMessageText: preview,
+        lastSenderRole: params.lastSenderRole,
+        lastMessageAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (params.lastSenderRole === 'admin') {
+        payload.adminLastReadAt = serverTimestamp();
+      }
+      await setDoc(threadRef, payload);
+    } catch {
+      // Non-fatal so the DM itself still delivers even if thread index write fails
+    }
+  }
 }
 
 export function useBuyerDirectMessages(params: {
@@ -208,6 +267,12 @@ export function useBuyerDirectMessages(params: {
           senderRole: 'buyer',
           text: trimmed,
           createdAt: serverTimestamp(),
+        });
+        await syncDmThreadIndex({
+          customerId: uid,
+          customerName: safeName,
+          lastMessageText: trimmed,
+          lastSenderRole: 'buyer',
         });
         markAsRead();
         return { ok: true };
@@ -379,6 +444,11 @@ export function useAdminCustomerInspector(params: {
                 videoId: data.videoId ? String(data.videoId) : undefined,
                 holdMinutes,
                 claimConfirmed: data.claimConfirmed === true,
+                fulfillmentStatus: isValidFulfillmentStatus(data.fulfillmentStatus)
+                  ? data.fulfillmentStatus
+                  : undefined,
+                courierName: data.courierName ? String(data.courierName) : undefined,
+                trackingCode: data.trackingCode ? String(data.trackingCode) : undefined,
                 postedBy: String(data.postedBy ?? 'Host'),
                 createdAt: toMillis(data.createdAt),
                 status: 'claimed',
@@ -505,6 +575,12 @@ export function useAdminCustomerInspector(params: {
           text: trimmed,
           createdAt: serverTimestamp(),
         });
+        await syncDmThreadIndex({
+          customerId,
+          customerName: selectedCustomer?.displayName || 'Customer',
+          lastMessageText: trimmed,
+          lastSenderRole: 'admin',
+        });
         return { ok: true };
       } catch (error) {
         try {
@@ -520,7 +596,7 @@ export function useAdminCustomerInspector(params: {
         setSendingMessage(false);
       }
     },
-    [adminDisplayName, adminUser, customerId, isRoomAdmin]
+    [adminDisplayName, adminUser, customerId, isRoomAdmin, selectedCustomer?.displayName]
   );
 
   const deletePrivateMessage = useCallback(
@@ -557,3 +633,91 @@ export function useAdminCustomerInspector(params: {
     deletePrivateMessage,
   };
 }
+
+export function useAdminInbox(params: {
+  isRoomAdmin: boolean;
+  adminUser: User | null;
+}) {
+  const { isRoomAdmin, adminUser } = params;
+  const uid = adminUser?.uid ?? '';
+  const isVerified = Boolean(adminUser?.emailVerified);
+
+  const [threads, setThreads] = useState<DirectMessageThreadItem[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isRoomAdmin || !uid || !isVerified) {
+      setThreads([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const inboxQuery = query(
+      collection(db, 'dmThreads'),
+      where('inboxKey', '==', 'admin'),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      inboxQuery,
+      (snapshot) => {
+        const next: DirectMessageThreadItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as Record<string, unknown>;
+          next.push({
+            customerId: String(data.customerId ?? docSnap.id),
+            customerName: String(data.customerName ?? 'Customer'),
+            lastMessageText: String(data.lastMessageText ?? ''),
+            lastSenderRole: data.lastSenderRole === 'admin' ? 'admin' : 'buyer',
+            lastMessageAt: toMillis(data.lastMessageAt),
+            adminLastReadAt: data.adminLastReadAt
+              ? toMillis(data.adminLastReadAt)
+              : undefined,
+            updatedAt: toMillis(data.updatedAt),
+          });
+        });
+        setThreads(sortDirectMessageThreads(next));
+        setLoading(false);
+      },
+      (error) => {
+        setLoading(false);
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'dmThreads');
+        } catch {
+          // Non-fatal so main live room continues uninterrupted
+        }
+      }
+    );
+
+    return () => unsubscribe();
+  }, [isRoomAdmin, isVerified, uid]);
+
+  const unreadCount = useMemo(
+    () => countUnreadAdminThreads(threads),
+    [threads]
+  );
+
+  const markThreadRead = useCallback(
+    async (customerId: string) => {
+      if (!isRoomAdmin || !uid || !customerId) return;
+      try {
+        await updateDoc(doc(db, 'dmThreads', customerId), {
+          adminLastReadAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore if thread doc has not been created yet
+      }
+    },
+    [isRoomAdmin, uid]
+  );
+
+  return {
+    threads,
+    loading,
+    unreadCount,
+    markThreadRead,
+  };
+}
+

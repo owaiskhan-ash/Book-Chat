@@ -4,13 +4,17 @@ import {
   addChatMessage,
   addProductDrop,
   buildBuyerInviteUrl,
+  buildCustomerPackingSlip,
+  buildOrdersCsv,
   buildWhatsAppCartMessage,
   buildWhatsAppCartUrl,
   claimProductDrop,
+  countUnreadAdminThreads,
   countUnreadDirectMessages,
   createEmptyRoomState,
   DROP_GROUPS,
   editProductDrop,
+  filterCustomerOrderGroups,
   filterFeedItems,
   findContextualDropForMessage,
   formatCountdown,
@@ -20,6 +24,8 @@ import {
   getDropWaitlist,
   getHoldStatus,
   getProductCounts,
+  groupCustomerOrders,
+  isDirectMessageThreadUnread,
   matchesBookSearch,
   mergeFeedItem,
   mergeLiveFeed,
@@ -28,8 +34,11 @@ import {
   relistProductDrop,
   removeChatMessage,
   removeProductDrop,
+  resolveFulfillmentStatus,
   sortDirectMessages,
+  sortDirectMessageThreads,
   summarizeCustomerPurchases,
+  truncateThreadPreview,
   validateDeliveryDetailsInput,
   validateDropInput,
   validatePinnedNoteInput,
@@ -856,5 +865,163 @@ test('summarizeCustomerPurchases, sortDirectMessages, and countUnreadDirectMessa
   assert.equal(countUnreadDirectMessages(sortedDms, 'buyer', 1000), 0);
   assert.equal(countUnreadDirectMessages(sortedDms, 'admin', 1000), 1);
 });
+
+test('Admin inbox thread sorting, unread counting, and preview truncation work accurately', () => {
+  const longText = 'A'.repeat(230);
+  assert.equal(truncateThreadPreview(longText).length, 200);
+  assert.ok(truncateThreadPreview(longText).endsWith('...'));
+
+  const threads = sortDirectMessageThreads([
+    {
+      customerId: 'u-read',
+      customerName: 'Zara',
+      lastMessageText: 'Thanks!',
+      lastSenderRole: 'buyer',
+      lastMessageAt: 5000,
+      adminLastReadAt: 5000,
+      updatedAt: 5000,
+    },
+    {
+      customerId: 'u-admin-sent',
+      customerName: 'Aarav',
+      lastMessageText: 'Shipped today',
+      lastSenderRole: 'admin',
+      lastMessageAt: 9000,
+      adminLastReadAt: 9000,
+      updatedAt: 9000,
+    },
+    {
+      customerId: 'u-unread',
+      customerName: 'Owais',
+      lastMessageText: 'Can you bundle both books?',
+      lastSenderRole: 'buyer',
+      lastMessageAt: 4000,
+      adminLastReadAt: 2000,
+      updatedAt: 4000,
+    },
+  ]);
+
+  assert.equal(threads[0].customerId, 'u-unread');
+  assert.equal(isDirectMessageThreadUnread(threads[0]), true);
+  assert.equal(isDirectMessageThreadUnread(threads[1]), false);
+  assert.equal(countUnreadAdminThreads(threads), 1);
+});
+
+test('Order grouping, fulfillment filtering, packing slip, and CSV export work accurately', () => {
+  const groups = groupCustomerOrders({
+    records: [
+      {
+        roomId: 'group-12pm',
+        roomName: '12 PM Group',
+        drop: {
+          id: 'd1',
+          kind: 'product',
+          title: 'Dear Zoo',
+          author: 'Rod Campbell',
+          price: 250,
+          currency: 'INR',
+          note: '',
+          holdMinutes: 15,
+          claimConfirmed: true,
+          fulfillmentStatus: 'shipped',
+          courierName: 'DTDC',
+          trackingCode: 'DT12345',
+          postedBy: 'Host',
+          createdAt: 100,
+          status: 'claimed',
+          claimedBy: 'Owais',
+          claimedById: 'u-owais',
+          claimCode: 'AR-1111',
+          claimedAt: 200,
+        },
+        delivery: {
+          id: 'd1_u-owais',
+          dropId: 'd1',
+          buyerId: 'u-owais',
+          contactHandle: '+919876543210',
+          shippingAddress: '12 MG Road, Bengaluru',
+          deliveryNote: 'Ring bell',
+          createdAt: 210,
+          updatedAt: 210,
+        },
+      },
+      {
+        roomId: 'group-10pm',
+        roomName: '10 PM Group',
+        drop: {
+          id: 'd2',
+          kind: 'product',
+          title: 'The Gruffalo, Pop-Up',
+          price: 450,
+          currency: 'INR',
+          note: '',
+          holdMinutes: 15,
+          claimConfirmed: false,
+          postedBy: 'Host',
+          createdAt: 300,
+          status: 'claimed',
+          claimedBy: 'Owais',
+          claimedById: 'u-owais',
+          claimCode: 'AR-2222',
+          claimedAt: 400,
+        },
+      },
+      {
+        roomId: 'group-12pm',
+        roomName: '12 PM Group',
+        drop: {
+          id: 'd3',
+          kind: 'product',
+          title: 'Goodnight Moon',
+          price: 300,
+          currency: 'INR',
+          note: '',
+          holdMinutes: 15,
+          claimConfirmed: true,
+          postedBy: 'Host',
+          createdAt: 350,
+          status: 'claimed',
+          claimedBy: 'Maya',
+          claimedById: 'u-maya',
+          claimCode: 'AR-3333',
+          claimedAt: 360,
+        },
+      },
+    ],
+    whatsappByCustomerId: {
+      'u-maya': '+919900112233',
+    },
+  });
+
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].customerId, 'u-owais');
+  assert.equal(groups[0].records.length, 2);
+  assert.equal(groups[0].totalsByCurrency[0].total, 700);
+  assert.equal(groups[0].countsByStatus.shipped, 1);
+  assert.equal(groups[0].countsByStatus.pending, 1);
+  // Legacy claimConfirmed: true without fulfillmentStatus resolves to 'paid'
+  assert.equal(resolveFulfillmentStatus(groups[1].records[0].drop), 'paid');
+
+  const shippedOnly = filterCustomerOrderGroups({
+    groups,
+    statusFilter: 'shipped',
+    roomFilter: 'all',
+    searchQuery: 'DT12345',
+  });
+  assert.equal(shippedOnly.length, 1);
+  assert.equal(shippedOnly[0].records[0].drop.id, 'd1');
+
+  const slip = buildCustomerPackingSlip(groups[0]);
+  assert.match(slip, /Customer: Owais/);
+  assert.match(slip, /DTDC DT12345/);
+  assert.match(slip, /₹700/);
+
+  const csv = buildOrdersCsv(groups);
+  assert.match(csv, /^Customer,WhatsApp,Address,/);
+  // Comma inside title must be RFC-4180 quoted
+  assert.match(csv, /"The Gruffalo, Pop-Up"/);
+  assert.match(csv, /DT12345/);
+});
+
 
 

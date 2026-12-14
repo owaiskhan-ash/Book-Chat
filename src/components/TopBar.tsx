@@ -1,4 +1,4 @@
-import { Mail, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
+import { Mail, Package, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import type { FeedFilter, UserRole } from '../shared/dropEngine';
 import type { ScheduledDropCountdown } from '../shared/dropSchedule';
@@ -10,6 +10,7 @@ interface TopBarProps {
   claimedCount: number;
   cartCount?: number;
   unreadDmCount?: number;
+  adminUnreadInboxCount?: number;
   isSignedIn: boolean;
   isRoomAdmin: boolean;
   activeRole: UserRole;
@@ -21,6 +22,8 @@ interface TopBarProps {
   onOpenDropModal: () => void;
   onOpenCheckout?: () => void;
   onOpenMessages?: () => void;
+  onOpenAdminInbox?: () => void;
+  onOpenAdminOrders?: () => void;
   onReturnToAdmin: () => void;
   onFocusName: () => void;
   onOpenSignIn: () => void;
@@ -33,6 +36,7 @@ export function TopBar({
   claimedCount,
   cartCount = 0,
   unreadDmCount = 0,
+  adminUnreadInboxCount = 0,
   isSignedIn,
   isRoomAdmin,
   activeRole,
@@ -44,6 +48,8 @@ export function TopBar({
   onOpenDropModal,
   onOpenCheckout,
   onOpenMessages,
+  onOpenAdminInbox,
+  onOpenAdminOrders,
   onReturnToAdmin,
   onFocusName,
   onOpenSignIn,
@@ -196,6 +202,44 @@ export function TopBar({
               <VolumeX className="h-4 w-4 text-zinc-400" aria-hidden="true" />
             )}
           </button>
+
+          {isSignedIn && isRoomAdmin && activeRole === 'admin' && (
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {onOpenAdminOrders && (
+                <button
+                  type="button"
+                  onClick={onOpenAdminOrders}
+                  data-testid="admin-orders-button"
+                  aria-label="Orders and fulfillment board"
+                  title="Orders & fulfillment"
+                  className="inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                >
+                  <Package className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              {onOpenAdminInbox && (
+                <button
+                  type="button"
+                  onClick={onOpenAdminInbox}
+                  data-testid="admin-inbox-button"
+                  aria-label={
+                    adminUnreadInboxCount > 0
+                      ? `Private inbox (${adminUnreadInboxCount} unread)`
+                      : 'Private customer inbox'
+                  }
+                  title="Private customer inbox"
+                  className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                >
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  {adminUnreadInboxCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                      {adminUnreadInboxCount > 9 ? '9+' : adminUnreadInboxCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
 
           {isSignedIn && activeRole === 'buyer' && onOpenMessages && (
             <button

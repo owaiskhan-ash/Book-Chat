@@ -824,5 +824,13 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
     rulesText,
     /allow list: if isVerifiedUser\(\)\s*&& isValidId\(userId\)\s*&& \(request\.auth\.uid == userId \|\| isAdmin\(\)\)\s*&& existing\(\)\.customerId == userId;/
   );
+  // Admin private inbox index (/dmThreads/{customerId}) and order fulfillment fields
+  assert.match(rulesText, /isValidDirectMessageThread\(incoming\(\), customerId\)/);
+  assert.match(rulesText, /match \/dmThreads\/\{customerId\}/);
+  assert.match(rulesText, /allow list: if isAdmin\(\)\s*&& existing\(\)\.inboxKey == 'admin';/);
+  assert.match(rulesText, /isValidFulfillmentStatus\(data\.fulfillmentStatus\)/);
+  assert.match(rulesText, /'fulfillmentStatus'/);
+  assert.match(rulesText, /'courierName'/);
+  assert.match(rulesText, /'trackingCode'/);
 });
 

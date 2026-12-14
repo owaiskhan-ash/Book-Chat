@@ -21,9 +21,11 @@ import { getNextScheduledDrop } from './shared/dropSchedule';
 import { useLiveDropRoom, type BookDropPayload } from './hooks/useLiveDropRoom';
 import {
   useAdminCustomerInspector,
+  useAdminInbox,
   useBuyerDirectMessages,
   type SelectedCustomer,
 } from './hooks/useCustomerMessaging';
+import { useAdminOrders } from './hooks/useAdminOrders';
 import { TopBar } from './components/TopBar';
 import { GroupsHome } from './components/GroupsHome';
 import { ProductDropCard } from './components/ProductDropCard';
@@ -36,6 +38,8 @@ import { StickyCartBar } from './components/StickyCartBar';
 import { QuickCheckoutModal } from './components/QuickCheckoutModal';
 import { CustomerProfileModal } from './components/CustomerProfileModal';
 import { BuyerMessagesModal } from './components/BuyerMessagesModal';
+import { AdminInboxModal } from './components/AdminInboxModal';
+import { AdminOrdersModal } from './components/AdminOrdersModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
@@ -146,6 +150,8 @@ export default function App() {
   const [assignSelectedDropId, setAssignSelectedDropId] = useState<string>('');
   const [selectedCustomer, setSelectedCustomer] = useState<SelectedCustomer | null>(null);
   const [buyerMessagesOpen, setBuyerMessagesOpen] = useState(false);
+  const [adminInboxOpen, setAdminInboxOpen] = useState(false);
+  const [adminOrdersOpen, setAdminOrdersOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [arrivingIds, setArrivingIds] = useState<Set<string>>(() => new Set());
 
@@ -155,12 +161,33 @@ export default function App() {
     enabled: isSignedIn && activeRole === 'buyer',
   });
 
+  const adminInbox = useAdminInbox({
+    isRoomAdmin,
+    adminUser: user,
+  });
+
+  const adminOrders = useAdminOrders({
+    open: adminOrdersOpen,
+    isRoomAdmin,
+    adminUser: user,
+  });
+
   const adminCustomerInspector = useAdminCustomerInspector({
     selectedCustomer,
     isRoomAdmin,
     adminUser: user,
     adminDisplayName: currentDisplayName,
   });
+
+  const handleOpenCustomerProfile = useCallback(
+    (customer: SelectedCustomer) => {
+      setSelectedCustomer(customer);
+      if (customer.initialTab === 'messages') {
+        void adminInbox.markThreadRead(customer.userId);
+      }
+    },
+    [adminInbox]
+  );
 
   const roomChatMessages = useMemo(
     () => items.filter((item): item is Extract<typeof item, { kind: 'chat' }> => item.kind === 'chat'),
@@ -466,6 +493,7 @@ export default function App() {
         claimedCount={counts.claimed}
         cartCount={myClaimedDrops.length}
         unreadDmCount={buyerDirectMessages.unreadCount}
+        adminUnreadInboxCount={adminInbox.unreadCount}
         isSignedIn={isSignedIn}
         isRoomAdmin={isRoomAdmin}
         activeRole={activeRole}
@@ -477,6 +505,8 @@ export default function App() {
         onOpenDropModal={handleOpenCreateModal}
         onOpenCheckout={() => setCheckoutModalOpen(true)}
         onOpenMessages={() => setBuyerMessagesOpen(true)}
+        onOpenAdminInbox={() => setAdminInboxOpen(true)}
+        onOpenAdminOrders={() => setAdminOrdersOpen(true)}
         onReturnToAdmin={() => switchViewRole('admin')}
         onFocusName={handleFocusName}
         onOpenSignIn={() => openSignInModal()}
@@ -870,7 +900,7 @@ export default function App() {
                         onRequireSignIn={(reason, pending) =>
                           openSignInModal(reason, pending)
                         }
-                        onSelectCustomer={(customer) => setSelectedCustomer(customer)}
+                        onSelectCustomer={handleOpenCustomerProfile}
                       />
                     );
                   }
@@ -947,7 +977,7 @@ export default function App() {
                             type="button"
                             data-testid="clickable-customer-name"
                             onClick={() =>
-                              setSelectedCustomer({
+                              handleOpenCustomerProfile({
                                 userId: item.authorId,
                                 displayName: item.authorName,
                                 initialTab: 'history',
@@ -1193,6 +1223,7 @@ export default function App() {
               myClaimedDrops={myClaimedDrops}
               drafts={drafts}
               publishingDraftId={publishingDraftId}
+              adminUnreadInboxCount={adminInbox.unreadCount}
               nameInputRef={desktopNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
@@ -1201,6 +1232,8 @@ export default function App() {
               onSaveHostWhatsapp={saveHostWhatsapp}
               onOpenWhatsAppModal={openWhatsAppModal}
               onOpenCheckout={() => setCheckoutModalOpen(true)}
+              onOpenAdminInbox={() => setAdminInboxOpen(true)}
+              onOpenAdminOrders={() => setAdminOrdersOpen(true)}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
               onOpenAddDraft={handleOpenAddDraftModal}
@@ -1260,6 +1293,7 @@ export default function App() {
               myClaimedDrops={myClaimedDrops}
               drafts={drafts}
               publishingDraftId={publishingDraftId}
+              adminUnreadInboxCount={adminInbox.unreadCount}
               nameInputRef={mobileNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
@@ -1273,6 +1307,14 @@ export default function App() {
               onOpenCheckout={() => {
                 setMobileDrawerOpen(false);
                 setCheckoutModalOpen(true);
+              }}
+              onOpenAdminInbox={() => {
+                setMobileDrawerOpen(false);
+                setAdminInboxOpen(true);
+              }}
+              onOpenAdminOrders={() => {
+                setMobileDrawerOpen(false);
+                setAdminOrdersOpen(true);
               }}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
@@ -1381,6 +1423,7 @@ export default function App() {
         nowMs={nowMs}
         onSendPrivateMessage={adminCustomerInspector.sendPrivateMessage}
         onDeletePrivateMessage={adminCustomerInspector.deletePrivateMessage}
+        onOpenMessagesTab={adminInbox.markThreadRead}
         onClose={() => setSelectedCustomer(null)}
       />
 
@@ -1393,6 +1436,38 @@ export default function App() {
         onMarkAsRead={buyerDirectMessages.markAsRead}
         onSendMessage={buyerDirectMessages.sendMessage}
         onClose={() => setBuyerMessagesOpen(false)}
+      />
+
+      {/* Admin Central Private Inbox */}
+      <AdminInboxModal
+        open={adminInboxOpen}
+        threads={adminInbox.threads}
+        loading={adminInbox.loading}
+        unreadCount={adminInbox.unreadCount}
+        onSelectThread={(thread) => {
+          setAdminInboxOpen(false);
+          handleOpenCustomerProfile({
+            userId: thread.customerId,
+            displayName: thread.customerName,
+            initialTab: 'messages',
+          });
+        }}
+        onClose={() => setAdminInboxOpen(false)}
+      />
+
+      {/* Admin Orders & Fulfillment Board */}
+      <AdminOrdersModal
+        open={adminOrdersOpen}
+        orders={adminOrders.orders}
+        loading={adminOrders.loading}
+        error={adminOrders.error}
+        busyKey={adminOrders.busyKey}
+        onRefresh={adminOrders.refresh}
+        onUpdateItemFulfillment={adminOrders.updateItemFulfillment}
+        onBulkUpdateCustomerOrder={adminOrders.bulkUpdateOrderFulfillment}
+        onRelistOrderItem={adminOrders.relistOrderItem}
+        onSelectCustomer={handleOpenCustomerProfile}
+        onClose={() => setAdminOrdersOpen(false)}
       />
     </div>
   );

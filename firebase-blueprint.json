@@ -154,6 +154,23 @@
           "type": "boolean",
           "description": "Whether the admin has confirmed payment/finalized the claim."
         },
+        "fulfillmentStatus": {
+          "type": "string",
+          "description": "Admin order fulfillment stage for claimed books.",
+          "enum": ["", "pending", "paid", "packed", "shipped"]
+        },
+        "courierName": {
+          "type": "string",
+          "description": "Optional courier or carrier name when shipped.",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "trackingCode": {
+          "type": "string",
+          "description": "Optional shipping tracking number or tracking link code.",
+          "minLength": 0,
+          "maxLength": 80
+        },
         "postedBy": {
           "type": "string",
           "description": "Display name of the admin who posted the drop.",
@@ -636,12 +653,76 @@
         }
       },
       "required": ["customerId", "senderId", "senderName", "senderRole", "text", "createdAt"]
+    },
+    "DirectMessageThread": {
+      "title": "DirectMessageThread",
+      "description": "Admin private inbox summary index keyed by customerId so verified admins can see all customer DM conversations and unread counts in real time.",
+      "type": "object",
+      "properties": {
+        "customerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the customer owning this private thread.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inboxKey": {
+          "type": "string",
+          "description": "Constant partition key for admin inbox list queries.",
+          "enum": ["admin"]
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Latest display name of the customer.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview snippet of the most recent private message.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "lastSenderRole": {
+          "type": "string",
+          "description": "Role of whoever sent the most recent message in this thread.",
+          "enum": ["admin", "buyer"]
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest message in this thread."
+        },
+        "adminLastReadAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when an admin last viewed or replied to this thread."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update to this thread metadata."
+        }
+      },
+      "required": [
+        "customerId",
+        "inboxKey",
+        "customerName",
+        "lastMessageText",
+        "lastSenderRole",
+        "lastMessageAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Admin role records keyed by Firebase Auth UID."
+    },
+    "/dmThreads/{customerId}": {
+      "schema": { "$ref": "#/entities/DirectMessageThread" },
+      "description": "Private inbox thread index readable only by verified admins (list/get) and the owning customer (get)."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

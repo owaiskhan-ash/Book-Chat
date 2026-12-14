@@ -39,6 +39,7 @@ import {
   isSupportedCurrency,
   isValidAgeGroup,
   isValidBookCondition,
+  isValidFulfillmentStatus,
   isValidHoldMinutes,
   mergeLiveFeed,
   PHOTO_DATA_URL_PATTERN,
@@ -744,6 +745,17 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
                 : undefined,
             holdMinutes,
             claimConfirmed: Boolean(data.claimConfirmed),
+            fulfillmentStatus: isValidFulfillmentStatus(data.fulfillmentStatus)
+              ? data.fulfillmentStatus
+              : undefined,
+            courierName:
+              typeof data.courierName === 'string' && data.courierName.length > 0
+                ? data.courierName
+                : undefined,
+            trackingCode:
+              typeof data.trackingCode === 'string' && data.trackingCode.length > 0
+                ? data.trackingCode
+                : undefined,
             postedBy: String(data.postedBy ?? 'Host'),
             postedById:
               typeof data.postedById === 'string' ? data.postedById : undefined,
@@ -2266,6 +2278,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         const batch = writeBatch(db);
         batch.update(doc(db, 'rooms', activeGroupId, 'drops', drop.id), {
           claimConfirmed: true,
+          fulfillmentStatus:
+            drop.fulfillmentStatus === 'packed' || drop.fulfillmentStatus === 'shipped'
+              ? drop.fulfillmentStatus
+              : 'paid',
           updatedAt: serverTimestamp(),
         });
         for (const entry of dropWaitlist) {
@@ -2389,6 +2405,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             claimCode,
             claimedAt: serverTimestamp(),
             claimConfirmed: false,
+            fulfillmentStatus: 'pending',
+            courierName: '',
+            trackingCode: '',
             updatedAt: serverTimestamp(),
           });
           tx.delete(entryRef);
@@ -2513,6 +2532,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         await updateDoc(doc(db, 'rooms', activeGroupId, 'drops', dropId), {
           status: 'available',
           claimConfirmed: false,
+          fulfillmentStatus: '',
+          courierName: '',
+          trackingCode: '',
           claimedBy: '',
           claimedById: '',
           claimCode: '',

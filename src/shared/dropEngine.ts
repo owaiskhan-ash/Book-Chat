@@ -80,6 +80,10 @@ export const AGE_GROUP_LABELS: Record<Exclude<AgeGroup, ''>, { short: string; fu
 export const HOLD_DURATION_OPTIONS = [0, 10, 15, 30, 60] as const;
 export type HoldMinutes = (typeof HOLD_DURATION_OPTIONS)[number];
 
+export const FULFILLMENT_STATUSES = ['pending', 'paid', 'packed', 'shipped'] as const;
+export type FulfillmentStatus = (typeof FULFILLMENT_STATUSES)[number];
+export type FulfillmentFilter = 'all' | FulfillmentStatus;
+
 export const MAX_FEED_ITEMS = 200;
 export const MAX_TITLE_LENGTH = 80;
 export const MAX_AUTHOR_LENGTH = 80;
@@ -93,6 +97,9 @@ export const MAX_PHOTO_DATA_URL_LENGTH = 180_000;
 export const MAX_VIDEO_URL_LENGTH = 500;
 export const MAX_VIDEO_DATA_URL_LENGTH = 900_000;
 export const MAX_MESSAGE_LENGTH = 500;
+export const MAX_THREAD_PREVIEW_LENGTH = 200;
+export const MAX_COURIER_NAME_LENGTH = 40;
+export const MAX_TRACKING_CODE_LENGTH = 80;
 export const MAX_NAME_LENGTH = 32;
 export const HTTPS_IMAGE_URL_PATTERN = /^https:\/\/.+$/;
 export const HTTPS_VIDEO_URL_PATTERN = /^https:\/\/.+$/;
@@ -139,6 +146,9 @@ export interface ProductDropItem {
   videoId?: string;
   holdMinutes: HoldMinutes;
   claimConfirmed: boolean;
+  fulfillmentStatus?: FulfillmentStatus;
+  courierName?: string;
+  trackingCode?: string;
   postedBy: string;
   postedById?: string;
   createdAt: number;
@@ -1330,3 +1340,322 @@ export function countUnreadDirectMessages(
   }
   return unread;
 }
+
+export function isValidFulfillmentStatus(value: unknown): value is FulfillmentStatus {
+  return (
+    typeof value === 'string' &&
+    (FULFILLMENT_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+export function resolveFulfillmentStatus(
+  drop: Pick<ProductDropItem, 'fulfillmentStatus' | 'claimConfirmed'>
+): FulfillmentStatus {
+  if (drop.fulfillmentStatus && isValidFulfillmentStatus(drop.fulfillmentStatus)) {
+    return drop.fulfillmentStatus;
+  }
+  return drop.claimConfirmed ? 'paid' : 'pending';
+}
+
+export const FULFILLMENT_STATUS_LABELS: Record<FulfillmentStatus, string> = {
+  pending: 'Pending',
+  paid: 'Paid',
+  packed: 'Packed',
+  shipped: 'Shipped',
+};
+
+export interface DirectMessageThreadItem {
+  customerId: string;
+  customerName: string;
+  lastMessageText: string;
+  lastSenderRole: UserRole;
+  lastMessageAt: number;
+  adminLastReadAt?: number;
+  updatedAt: number;
+}
+
+export function truncateThreadPreview(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= MAX_THREAD_PREVIEW_LENGTH) return clean;
+  return `${clean.slice(0, MAX_THREAD_PREVIEW_LENGTH - 3).trimEnd()}...`;
+}
+
+export function isDirectMessageThreadUnread(
+  thread: Pick<DirectMessageThreadItem, 'lastSenderRole' | 'lastMessageAt' | 'adminLastReadAt'>
+): boolean {
+  if (thread.lastSenderRole !== 'buyer') return false;
+  return thread.lastMessageAt > (thread.adminLastReadAt ?? 0);
+}
+
+export function sortDirectMessageThreads(
+  threads: readonly DirectMessageThreadItem[]
+): DirectMessageThreadItem[] {
+  return [...threads].sort((a, b) => {
+    const aUnread = isDirectMessageThreadUnread(a) ? 1 : 0;
+    const bUnread = isDirectMessageThreadUnread(b) ? 1 : 0;
+    if (bUnread !== aUnread) return bUnread - aUnread;
+    if (b.lastMessageAt !== a.lastMessageAt) return b.lastMessageAt - a.lastMessageAt;
+    return a.customerName.localeCompare(b.customerName);
+  });
+}
+
+export function countUnreadAdminThreads(
+  threads: readonly DirectMessageThreadItem[]
+): number {
+  let count = 0;
+  for (const thread of threads) {
+    if (isDirectMessageThreadUnread(thread)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface CustomerOrderGroup {
+  customerId: string;
+  customerName: string;
+  whatsappNumber: string;
+  shippingAddress: string;
+  deliveryNote: string;
+  records: CustomerPurchaseRecord[];
+  totalsByCurrency: CartCurrencyTotal[];
+  latestClaimedAt: number;
+  countsByStatus: Record<FulfillmentStatus, number>;
+}
+
+export function groupCustomerOrders(params: {
+  records: readonly CustomerPurchaseRecord[];
+  whatsappByCustomerId?: Readonly<Record<string, string>>;
+}): CustomerOrderGroup[] {
+  const byCustomer = new Map<string, CustomerPurchaseRecord[]>();
+
+  for (const record of params.records) {
+    if (record.drop.status !== 'claimed') continue;
+    const customerId = record.drop.claimedById || `guest-${record.drop.claimedBy || record.drop.id}`;
+    const list = byCustomer.get(customerId);
+    if (list) {
+      list.push(record);
+    } else {
+      byCustomer.set(customerId, [record]);
+    }
+  }
+
+  const groups: CustomerOrderGroup[] = [];
+
+  for (const [customerId, rawRecords] of byCustomer.entries()) {
+    const records = [...rawRecords].sort((a, b) => {
+      const aTs = a.drop.claimedAt ?? a.drop.createdAt;
+      const bTs = b.drop.claimedAt ?? b.drop.createdAt;
+      if (bTs !== aTs) return bTs - aTs;
+      return b.drop.id.localeCompare(a.drop.id);
+    });
+
+    const latestRecord = records[0];
+    const customerName =
+      latestRecord.drop.claimedBy?.trim() || 'Buyer';
+
+    const deliveries = records
+      .map((r) => r.delivery)
+      .filter((d): d is DeliveryDetailsItem => Boolean(d))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const latestDelivery = deliveries[0] ?? null;
+    const whatsappNumber =
+      params.whatsappByCustomerId?.[customerId]?.trim() ||
+      latestDelivery?.contactHandle?.trim() ||
+      '';
+    const shippingAddress = latestDelivery?.shippingAddress?.trim() || '';
+    const deliveryNote = latestDelivery?.deliveryNote?.trim() || '';
+
+    const countsByStatus: Record<FulfillmentStatus, number> = {
+      pending: 0,
+      paid: 0,
+      packed: 0,
+      shipped: 0,
+    };
+
+    for (const rec of records) {
+      const status = resolveFulfillmentStatus(rec.drop);
+      countsByStatus[status] += 1;
+    }
+
+    groups.push({
+      customerId,
+      customerName,
+      whatsappNumber,
+      shippingAddress,
+      deliveryNote,
+      records,
+      totalsByCurrency: getCartTotalsByCurrency(records.map((r) => r.drop)),
+      latestClaimedAt: latestRecord.drop.claimedAt ?? latestRecord.drop.createdAt,
+      countsByStatus,
+    });
+  }
+
+  return groups.sort((a, b) => {
+    if (b.latestClaimedAt !== a.latestClaimedAt) {
+      return b.latestClaimedAt - a.latestClaimedAt;
+    }
+    return a.customerName.localeCompare(b.customerName);
+  });
+}
+
+export function filterCustomerOrderGroups(params: {
+  groups: readonly CustomerOrderGroup[];
+  statusFilter: FulfillmentFilter;
+  roomFilter: 'all' | DropGroupId;
+  searchQuery: string;
+}): CustomerOrderGroup[] {
+  const query = params.searchQuery.trim().toLowerCase();
+  const terms = query ? query.split(/\s+/) : [];
+
+  const filtered: CustomerOrderGroup[] = [];
+
+  for (const group of params.groups) {
+    const matchingRecords = group.records.filter((rec) => {
+      if (params.roomFilter !== 'all' && rec.roomId !== params.roomFilter) {
+        return false;
+      }
+      if (
+        params.statusFilter !== 'all' &&
+        resolveFulfillmentStatus(rec.drop) !== params.statusFilter
+      ) {
+        return false;
+      }
+      if (terms.length > 0) {
+        const haystack = [
+          group.customerName,
+          group.whatsappNumber,
+          group.shippingAddress,
+          rec.roomName,
+          rec.drop.title,
+          rec.drop.author ?? '',
+          rec.drop.claimCode ?? '',
+          rec.drop.courierName ?? '',
+          rec.drop.trackingCode ?? '',
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!terms.every((t) => haystack.includes(t))) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (matchingRecords.length === 0) continue;
+
+    const countsByStatus: Record<FulfillmentStatus, number> = {
+      pending: 0,
+      paid: 0,
+      packed: 0,
+      shipped: 0,
+    };
+    for (const rec of matchingRecords) {
+      countsByStatus[resolveFulfillmentStatus(rec.drop)] += 1;
+    }
+
+    filtered.push({
+      ...group,
+      records: matchingRecords,
+      totalsByCurrency: getCartTotalsByCurrency(matchingRecords.map((r) => r.drop)),
+      countsByStatus,
+    });
+  }
+
+  return filtered;
+}
+
+export function buildCustomerPackingSlip(order: CustomerOrderGroup): string {
+  const lines: string[] = [
+    `Book Store for tiny reader - Packing Slip`,
+    `Customer: ${order.customerName}`,
+  ];
+  if (order.whatsappNumber) {
+    lines.push(`WhatsApp: ${order.whatsappNumber}`);
+  }
+  if (order.shippingAddress) {
+    lines.push(`Address: ${order.shippingAddress.replace(/\s*\n+\s*/g, ', ')}`);
+  }
+  if (order.deliveryNote) {
+    lines.push(`Note: ${order.deliveryNote}`);
+  }
+  lines.push('');
+  order.records.forEach((rec, idx) => {
+    const status = FULFILLMENT_STATUS_LABELS[resolveFulfillmentStatus(rec.drop)];
+    const refPart = rec.drop.claimCode ? ` · Ref ${rec.drop.claimCode}` : '';
+    const trackingPart = rec.drop.trackingCode
+      ? ` · Tracking: ${rec.drop.courierName ? `${rec.drop.courierName} ` : ''}${rec.drop.trackingCode}`
+      : '';
+    lines.push(
+      `${idx + 1}. ${rec.drop.title} (${rec.roomName}) - ${formatPrice(rec.drop.price, rec.drop.currency)}${refPart} [${status}]${trackingPart}`
+    );
+  });
+  if (order.totalsByCurrency.length > 0) {
+    lines.push('');
+    lines.push(
+      `Total: ${order.totalsByCurrency.map((t) => t.formatted).join(' + ')}`
+    );
+  }
+  return lines.join('\n');
+}
+
+function escapeCsvCell(value: string | number | undefined | null): string {
+  const raw = String(value ?? '');
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+export function buildOrdersCsv(groups: readonly CustomerOrderGroup[]): string {
+  const headers = [
+    'Customer',
+    'WhatsApp',
+    'Address',
+    'Delivery Note',
+    'Drop Room',
+    'Book Title',
+    'Author',
+    'Ref Code',
+    'Price',
+    'Currency',
+    'Status',
+    'Courier',
+    'Tracking Code',
+    'Claimed At',
+  ];
+  const rows: string[] = [headers.map(escapeCsvCell).join(',')];
+
+  for (const group of groups) {
+    for (const rec of group.records) {
+      const status = FULFILLMENT_STATUS_LABELS[resolveFulfillmentStatus(rec.drop)];
+      const claimedIso = new Date(
+        rec.drop.claimedAt ?? rec.drop.createdAt
+      ).toISOString();
+      rows.push(
+        [
+          group.customerName,
+          group.whatsappNumber,
+          group.shippingAddress.replace(/\s*\n+\s*/g, ', '),
+          group.deliveryNote,
+          rec.roomName,
+          rec.drop.title,
+          rec.drop.author ?? '',
+          rec.drop.claimCode ?? '',
+          rec.drop.price,
+          rec.drop.currency,
+          status,
+          rec.drop.courierName ?? '',
+          rec.drop.trackingCode ?? '',
+          claimedIso,
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+
+  return rows.join('\n');
+}
+

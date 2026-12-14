@@ -1,4 +1,5 @@
 import { ArrowRight, Volume2, VolumeX } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import {
   DROP_GROUPS,
   type DropGroupConfig,
@@ -43,10 +44,8 @@ export function GroupsHome({
     <div className="flex min-h-screen flex-col bg-[#FBFBFB] text-[#18181B]">
       {/* Airy Top Bar with Live Countdown & Sound Toggle */}
       <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#FBFBFB]/92 backdrop-blur-sm">
-        <div className="mx-auto flex h-12 md:h-16 max-w-5xl items-center justify-between gap-4 sm:gap-8 px-4 sm:px-8">
-          <span className="font-display text-xl sm:text-2xl font-medium tracking-tight text-zinc-900 whitespace-nowrap shrink-0">
-            Aire
-          </span>
+        <div className="mx-auto flex h-12 md:h-16 max-w-5xl items-center justify-between gap-3 sm:gap-8 px-4 sm:px-8">
+          <BrandMark />
 
           <nav
             aria-label="Drop groups"

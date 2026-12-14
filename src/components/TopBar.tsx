@@ -1,4 +1,5 @@
 import { Volume2, VolumeX } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import type { FeedFilter, UserRole } from '../shared/dropEngine';
 import type { ScheduledDropCountdown } from '../shared/dropSchedule';
 
@@ -88,18 +89,18 @@ export function TopBar({
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#FBFBFB]/92 backdrop-blur-sm">
-      <div className="mx-auto flex h-11 md:h-16 max-w-5xl items-center justify-between gap-3 sm:gap-6 px-4 sm:px-8">
-        {/* Zone 1: Single text wordmark */}
+      <div className="mx-auto flex h-12 md:h-16 max-w-5xl items-center justify-between gap-2.5 sm:gap-6 px-4 sm:px-8">
+        {/* Zone 1: Brand wordmark */}
         <a
           href="/"
           onClick={(e) => {
             e.preventDefault();
             onGoHome();
           }}
-          aria-label="Aire, all drop groups"
-          className="font-display text-xl sm:text-2xl font-medium tracking-tight text-zinc-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900"
+          aria-label="Book Store for tiny reader, all drop groups"
+          className="inline-flex items-center shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900"
         >
-          Aire
+          <BrandMark />
         </a>
 
         {/* Zone 2: Concise single-line navigation links */}

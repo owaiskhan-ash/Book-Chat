@@ -54,9 +54,12 @@ export class ErrorBoundary extends Component<
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#FBFBFB] px-6 text-center text-[#18181B]">
         <div className="max-w-md space-y-4">
-          <p className="font-display text-2xl font-medium tracking-tight text-zinc-900">
-            Aire
-          </p>
+          <div className="flex flex-col items-center">
+            <p className="font-display text-2xl font-medium tracking-tight text-zinc-900 leading-none">
+              Book Store
+            </p>
+            <p className="mt-1 text-xs text-zinc-500">for tiny reader</p>
+          </div>
           <h1 className="font-display text-xl font-medium text-zinc-900">
             {this.state.isQuotaError
               ? 'Daily database quota reached'

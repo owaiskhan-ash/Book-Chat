@@ -54,7 +54,7 @@ interface ProductDropCardProps {
 
 export function ProductDropCard({
   drop,
-  groupName = 'Aire Drop',
+  groupName = 'Book Store Drop',
   isNewArrival = false,
   uploadedPhotoUrl,
   waitlist,

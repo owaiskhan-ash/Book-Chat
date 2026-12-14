@@ -362,7 +362,7 @@ export default function App() {
   if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FBFBFB] text-sm text-zinc-400">
-        Opening Aire...
+        Opening Book Store...
       </div>
     );
   }

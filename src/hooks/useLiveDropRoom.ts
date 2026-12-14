@@ -547,7 +547,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         if (uid && isRoomAdmin && !initRequested) {
           initRequested = true;
           void setDoc(roomRef, {
-            title: groupConfig?.name ?? 'Aire Live Drop',
+            title: groupConfig?.name ?? 'Book Store Live Drop',
             isActive: true,
             pinnedNote: '',
             hostWhatsapp: '',

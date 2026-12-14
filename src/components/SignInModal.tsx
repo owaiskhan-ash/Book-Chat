@@ -80,7 +80,7 @@ export function SignInModal({
             id="signin-modal-title"
             className="font-display text-2xl font-medium tracking-tight text-zinc-900"
           >
-            Sign in to Aire
+            Sign in to Book Store
           </h2>
           <button
             type="button"

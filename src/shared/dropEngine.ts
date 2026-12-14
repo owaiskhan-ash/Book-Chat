@@ -989,7 +989,7 @@ export function buildWhatsAppCartMessage(params: {
 }): string {
   const safeBuyer = sanitizeDisplayName(params.buyerName, 'Buyer');
   const lines: string[] = [
-    `Hi! Here are my Aire cart details (${params.groupName}):`,
+    `Hi! Here are my Book Store for tiny reader cart details (${params.groupName}):`,
     '',
   ];
 

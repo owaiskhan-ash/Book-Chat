@@ -12,18 +12,25 @@ import { ProductDropCard } from './components/ProductDropCard';
 import { DropProductModal } from './components/DropProductModal';
 import { RightRail } from './components/RightRail';
 import { ChatComposer } from './components/ChatComposer';
+import { SignInGate } from './components/SignInGate';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
   const {
-    roomState,
+    authReady,
+    user,
+    isBuyerInvite,
+    signingIn,
+    authError,
+    handleSignIn,
+    handleSignOut,
+    items,
     clientId,
     isRoomAdmin,
     activeRole,
     currentDisplayName,
     buyerName,
-    onlineCount,
-    isConnected,
+    roomActive,
     hasHydrated,
     feedback,
     claimingDropId,
@@ -35,8 +42,6 @@ export default function App() {
     claimProduct,
     relistProduct,
     clearLiveRoom,
-    clearOnlyDeviceCache,
-    loadSampleDrops,
   } = useLiveDropRoom();
 
   const [filter, setFilter] = useState<FeedFilter>('all');
@@ -46,34 +51,29 @@ export default function App() {
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const desktopNameRef = useRef<HTMLInputElement | null>(null);
   const mobileNameRef = useRef<HTMLInputElement | null>(null);
-  const prevItemCountRef = useRef<number>(roomState.items.length);
+  const prevItemCountRef = useRef<number>(items.length);
 
-  const counts = useMemo(
-    () => getProductCounts(roomState.items),
-    [roomState.items]
-  );
-
+  const counts = useMemo(() => getProductCounts(items), [items]);
   const visibleItems = useMemo(
-    () => filterFeedItems(roomState.items, filter),
-    [roomState.items, filter]
+    () => filterFeedItems(items, filter),
+    [items, filter]
   );
 
   const availableDrops = useMemo(
     () =>
-      roomState.items.filter(
+      items.filter(
         (item): item is ProductDropItem =>
           item.kind === 'product' && item.status === 'available'
       ),
-    [roomState.items]
+    [items]
   );
 
-  // Smoothly scroll to newest item when live messages or drops arrive
   useEffect(() => {
-    if (roomState.items.length > prevItemCountRef.current && filter === 'all') {
+    if (items.length > prevItemCountRef.current && filter === 'all') {
       feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
-    prevItemCountRef.current = roomState.items.length;
-  }, [roomState.items.length, filter]);
+    prevItemCountRef.current = items.length;
+  }, [items.length, filter]);
 
   const handleJumpToDrop = (dropId: string) => {
     setMobileDrawerOpen(false);
@@ -96,6 +96,25 @@ export default function App() {
     }
   };
 
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FBFBFB] text-sm text-zinc-400">
+        Opening Aire...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <SignInGate
+        isBuyerInvite={isBuyerInvite}
+        signingIn={signingIn}
+        error={authError}
+        onSignIn={handleSignIn}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-[#FBFBFB] text-[#18181B]">
       <TopBar
@@ -117,16 +136,17 @@ export default function App() {
           {/* Quiet non-sticky mobile utility line */}
           <div className="flex items-center justify-between border-b border-zinc-200/60 py-2.5 text-xs text-zinc-500 lg:hidden">
             <span>
-              {activeRole === 'admin' ? 'Admin' : 'Buyer'} · Temporary cache only
+              {activeRole === 'admin' ? 'Admin' : 'Buyer'} · Live sync
             </span>
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               className="font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
             >
-              Room &amp; Cache
+              Room &amp; Account
             </button>
           </div>
+
           {/* Subtle non-blocking feedback notice */}
           {feedback && (
             <div
@@ -153,13 +173,19 @@ export default function App() {
           )}
 
           {/* Feed Stream */}
-          <div
-            data-testid="live-feed"
-            className="flex-1 py-6 sm:py-8"
-          >
+          <div data-testid="live-feed" className="flex-1 py-6 sm:py-8">
             {!hasHydrated ? (
               <div className="flex min-h-[42vh] items-center justify-center py-16">
                 <p className="text-sm text-zinc-400">Opening live room...</p>
+              </div>
+            ) : !roomActive ? (
+              <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
+                <h1 className="font-display text-2xl font-medium text-zinc-900 text-balance">
+                  Waiting for the host to open the room
+                </h1>
+                <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
+                  As soon as the admin signs in and starts the drop, products and chat will appear here.
+                </p>
               </div>
             ) : visibleItems.length === 0 ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
@@ -173,7 +199,7 @@ export default function App() {
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
                   {filter === 'all'
                     ? activeRole === 'admin'
-                      ? 'Post a product live into chat or start a conversation. Everything stays strictly in temporary cache.'
+                      ? 'Post a product live into chat or start a conversation. Everything stays synced across devices.'
                       : 'Stay tuned—live pieces posted by the host will appear here. First buyer to click Buy Now gets the piece.'
                     : 'Switch back to Live Feed to follow the conversation and upcoming drops.'}
                 </p>
@@ -188,22 +214,13 @@ export default function App() {
                       Back to Live Feed
                     </button>
                   ) : activeRole === 'admin' ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setDropModalOpen(true)}
-                        className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white hover:bg-zinc-800"
-                      >
-                        Drop First Product
-                      </button>
-                      <button
-                        type="button"
-                        onClick={loadSampleDrops}
-                        className="min-h-10 px-4 py-2 text-sm text-zinc-500 hover:text-zinc-900"
-                      >
-                        Load sample drops
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => setDropModalOpen(true)}
+                      className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white hover:bg-zinc-800"
+                    >
+                      Drop First Product
+                    </button>
                   ) : null}
                 </div>
               </div>
@@ -233,9 +250,15 @@ export default function App() {
                         key={item.id}
                         className="flex items-center gap-3 py-1 text-xs text-zinc-500"
                       >
-                        <span className="h-px flex-1 bg-zinc-200/80" aria-hidden="true" />
+                        <span
+                          className="h-px flex-1 bg-zinc-200/80"
+                          aria-hidden="true"
+                        />
                         <span className="text-center">{item.text}</span>
-                        <span className="h-px flex-1 bg-zinc-200/80" aria-hidden="true" />
+                        <span
+                          className="h-px flex-1 bg-zinc-200/80"
+                          aria-hidden="true"
+                        />
                       </div>
                     );
                   }
@@ -281,6 +304,7 @@ export default function App() {
           </div>
 
           <ChatComposer
+            disabled={!roomActive}
             placeholder={
               activeRole === 'admin'
                 ? 'Write a message to the room...'
@@ -300,17 +324,13 @@ export default function App() {
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
-              onlineCount={onlineCount}
-              isConnected={isConnected}
               availableDrops={availableDrops}
-              hasAnyItems={roomState.items.length > 0}
               nameInputRef={desktopNameRef}
               onDisplayNameChange={updateDisplayName}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
-              onClearDeviceCache={clearOnlyDeviceCache}
               onClearLiveRoom={clearLiveRoom}
-              onLoadSamples={loadSampleDrops}
+              onSignOut={handleSignOut}
             />
           </div>
         </aside>
@@ -349,25 +369,18 @@ export default function App() {
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
-              onlineCount={onlineCount}
-              isConnected={isConnected}
               availableDrops={availableDrops}
-              hasAnyItems={roomState.items.length > 0}
               nameInputRef={mobileNameRef}
               onDisplayNameChange={updateDisplayName}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
-              onClearDeviceCache={() => {
-                clearOnlyDeviceCache();
-                setMobileDrawerOpen(false);
-              }}
               onClearLiveRoom={() => {
-                clearLiveRoom();
+                void clearLiveRoom();
                 setMobileDrawerOpen(false);
               }}
-              onLoadSamples={() => {
-                loadSampleDrops();
+              onSignOut={() => {
                 setMobileDrawerOpen(false);
+                void handleSignOut();
               }}
             />
           </div>

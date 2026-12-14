@@ -14,7 +14,7 @@ interface ProductDropCardProps {
   clientId: string;
   buyerName: string;
   isClaiming: boolean;
-  onClaim: (drop: ProductDropItem, explicitBuyerName?: string) => boolean;
+  onClaim: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
   onRelist: (dropId: string) => void;
   onSwitchToBuyerPreview: () => void;
 }
@@ -47,10 +47,10 @@ export function ProductDropCard({
       setAskingName(true);
       return;
     }
-    onClaim(drop, buyerName);
+    void onClaim(drop, buyerName);
   };
 
-  const handleInlineSubmit = (e: FormEvent) => {
+  const handleInlineSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = inlineName.trim();
     if (!trimmed) {
@@ -58,7 +58,7 @@ export function ProductDropCard({
       return;
     }
     setNameError(null);
-    const ok = onClaim(drop, trimmed);
+    const ok = await onClaim(drop, trimmed);
     if (ok) {
       setAskingName(false);
     }

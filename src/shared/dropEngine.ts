@@ -29,6 +29,7 @@ export interface ProductDropItem {
   note: string;
   imageUrl?: string;
   postedBy: string;
+  postedById?: string;
   createdAt: number;
   status: 'available' | 'claimed';
   claimedBy?: string;
@@ -44,34 +45,19 @@ export interface RoomState {
   items: FeedItem[];
 }
 
-export interface StudioSampleAsset {
-  id: string;
-  label: string;
-  imageUrl: string;
-}
-
-export const STUDIO_SAMPLE_ASSETS: StudioSampleAsset[] = [
-  {
-    id: 'ceramic',
-    label: 'Stoneware Carafe',
-    imageUrl: '/src/assets/images/product_ceramic_vessel_1797232010658.jpg',
-  },
-  {
-    id: 'linen',
-    label: 'Linen Tote',
-    imageUrl: '/src/assets/images/product_linen_tote_1797232014578.jpg',
-  },
-  {
-    id: 'lamp',
-    label: 'Brass Lamp',
-    imageUrl: '/src/assets/images/product_brass_lamp_1797232011971.jpg',
-  },
-];
-
+// Blueprint-synchronized constants (verbatim from firebase-blueprint.json)
 export const MAX_FEED_ITEMS = 200;
+export const MAX_TITLE_LENGTH = 80;
+export const MAX_NOTE_LENGTH = 240;
+export const MAX_IMAGE_URL_LENGTH = 500;
+export const MAX_MESSAGE_LENGTH = 500;
+export const MAX_NAME_LENGTH = 32;
+export const HTTPS_IMAGE_URL_PATTERN = /^https:\/\/.+$/;
+export const CLAIM_CODE_PATTERN = /^AR-[0-9]{4}$/;
+export const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 export function sanitizeDisplayName(raw: string, fallback = 'Guest'): string {
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 32);
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
@@ -82,8 +68,11 @@ export function validateChatInput(
   if (!text) {
     return { valid: false, error: 'Type a message before sending.' };
   }
-  if (text.length > 500) {
-    return { valid: false, error: 'Messages must be 500 characters or fewer.' };
+  if (text.length > MAX_MESSAGE_LENGTH) {
+    return {
+      valid: false,
+      error: `Messages must be ${MAX_MESSAGE_LENGTH} characters or fewer.`,
+    };
   }
   return { valid: true, text };
 }
@@ -92,15 +81,19 @@ export function validateDropInput(input: {
   title: string;
   price: string | number;
   note?: string;
+  imageUrl?: string;
 }):
-  | { valid: true; title: string; price: number; note: string }
+  | { valid: true; title: string; price: number; note: string; imageUrl: string }
   | { valid: false; error: string } {
   const title = input.title.replace(/\s+/g, ' ').trim();
   if (!title) {
     return { valid: false, error: 'Enter a product title.' };
   }
-  if (title.length > 80) {
-    return { valid: false, error: 'Product title must be 80 characters or fewer.' };
+  if (title.length > MAX_TITLE_LENGTH) {
+    return {
+      valid: false,
+      error: `Product title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
+    };
   }
 
   const cleanedPriceStr =
@@ -121,13 +114,28 @@ export function validateDropInput(input: {
   }
 
   const normalizedPrice = Math.round(parsedPrice * 100) / 100;
-  const note = (input.note ?? '').trim().slice(0, 240);
+  const note = (input.note ?? '').trim().slice(0, MAX_NOTE_LENGTH);
+
+  const imageUrl = (input.imageUrl ?? '').trim();
+  if (imageUrl.length > MAX_IMAGE_URL_LENGTH) {
+    return {
+      valid: false,
+      error: `Photo URL must be ${MAX_IMAGE_URL_LENGTH} characters or fewer.`,
+    };
+  }
+  if (imageUrl.length > 0 && !HTTPS_IMAGE_URL_PATTERN.test(imageUrl)) {
+    return {
+      valid: false,
+      error: 'Photo URL must start with https://',
+    };
+  }
 
   return {
     valid: true,
     title,
     price: normalizedPrice,
     note,
+    imageUrl,
   };
 }
 
@@ -157,61 +165,6 @@ export function createEmptyRoomState(sessionId = `sess_${Date.now()}`): RoomStat
   };
 }
 
-export function createInitialRoomState(
-  sessionId = `sess_${Date.now()}`,
-  now = Date.now()
-): RoomState {
-  return {
-    sessionId,
-    items: [
-      {
-        id: 'seed-chat-1',
-        kind: 'chat',
-        authorName: 'Host',
-        authorRole: 'admin',
-        authorId: 'seed-host',
-        text: 'Welcome to today’s live drop. Pieces appear right here in chat—first buyer to claim takes the piece. Nothing is stored permanently.',
-        createdAt: now - 1000 * 60 * 6,
-      },
-      {
-        id: 'seed-drop-1',
-        kind: 'product',
-        title: 'Undyed Belgian Linen Tote',
-        price: 58,
-        currency: 'USD',
-        note: 'Heavyweight 420gsm woven linen with reinforced handles. One available.',
-        imageUrl: STUDIO_SAMPLE_ASSETS[1].imageUrl,
-        postedBy: 'Host',
-        createdAt: now - 1000 * 60 * 5,
-        status: 'claimed',
-        claimedBy: 'Elena',
-        claimedById: 'seed-buyer-elena',
-        claimedAt: now - 1000 * 60 * 4,
-        claimCode: 'AR-2409',
-      },
-      {
-        id: 'seed-notice-1',
-        kind: 'notice',
-        text: 'Elena claimed Undyed Belgian Linen Tote · Ref AR-2409',
-        createdAt: now - 1000 * 60 * 4,
-        relatedDropId: 'seed-drop-1',
-      },
-      {
-        id: 'seed-drop-2',
-        kind: 'product',
-        title: 'Stoneware Pour-Over Carafe',
-        price: 74,
-        currency: 'USD',
-        note: 'Wheel-thrown speckled stoneware carafe and dripper set, kiln-fired this week.',
-        imageUrl: STUDIO_SAMPLE_ASSETS[0].imageUrl,
-        postedBy: 'Host',
-        createdAt: now - 1000 * 60 * 2,
-        status: 'available',
-      },
-    ],
-  };
-}
-
 export function mergeFeedItem(items: FeedItem[], incoming: FeedItem): FeedItem[] {
   const index = items.findIndex((item) => item.id === incoming.id);
   let next: FeedItem[];
@@ -225,6 +178,34 @@ export function mergeFeedItem(items: FeedItem[], incoming: FeedItem): FeedItem[]
     return next.slice(next.length - MAX_FEED_ITEMS);
   }
   return next;
+}
+
+export function mergeLiveFeed(
+  drops: ProductDropItem[],
+  messages: ChatMessageItem[]
+): FeedItem[] {
+  const notices: SystemNoticeItem[] = drops
+    .filter((d) => d.status === 'claimed' && d.claimedBy && d.claimCode)
+    .map((d) => ({
+      id: `notice-${d.id}-${d.claimCode}`,
+      kind: 'notice',
+      text: `${d.claimedBy} claimed ${d.title} · Ref ${d.claimCode}`,
+      createdAt: d.claimedAt ?? d.createdAt + 1,
+      relatedDropId: d.id,
+    }));
+
+  const combined: FeedItem[] = [...drops, ...messages, ...notices];
+  combined.sort((a, b) => {
+    if (a.createdAt !== b.createdAt) {
+      return a.createdAt - b.createdAt;
+    }
+    return a.id.localeCompare(b.id);
+  });
+
+  if (combined.length > MAX_FEED_ITEMS) {
+    return combined.slice(combined.length - MAX_FEED_ITEMS);
+  }
+  return combined;
 }
 
 export function addChatMessage(
@@ -283,17 +264,11 @@ export function addProductDrop(
     title: params.title,
     price: params.price,
     note: params.note,
+    imageUrl: params.imageUrl,
   });
   if (!check.valid) {
     return { ok: false, error: check.error };
   }
-
-  const safeImageUrl =
-    params.imageUrl &&
-    (params.imageUrl.startsWith('/src/assets/images/') ||
-      params.imageUrl.startsWith('data:image/'))
-      ? params.imageUrl
-      : undefined;
 
   const item: ProductDropItem = {
     id: params.id,
@@ -302,7 +277,7 @@ export function addProductDrop(
     price: check.price,
     currency: params.currency ?? 'USD',
     note: check.note,
-    imageUrl: safeImageUrl,
+    imageUrl: check.imageUrl || undefined,
     postedBy: sanitizeDisplayName(params.postedBy, 'Host'),
     createdAt: params.createdAt,
     status: 'available',
@@ -341,7 +316,7 @@ export function claimProductDrop(
       message: string;
       existingDrop?: ProductDropItem;
     } {
-  const buyerName = params.buyerName.replace(/\s+/g, ' ').trim().slice(0, 32);
+  const buyerName = params.buyerName.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
   if (!buyerName) {
     return {
       ok: false,

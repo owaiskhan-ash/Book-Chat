@@ -1,7 +1,8 @@
 import { useState, type RefObject } from 'react';
-import { Check, Link2, RotateCcw, Trash2 } from 'lucide-react';
+import { Check, Link2, LogOut, RotateCcw } from 'lucide-react';
 import {
   formatPrice,
+  MAX_NAME_LENGTH,
   type ProductDropItem,
   type UserRole,
 } from '../shared/dropEngine';
@@ -10,34 +11,26 @@ interface RightRailProps {
   isRoomAdmin: boolean;
   activeRole: UserRole;
   displayName: string;
-  onlineCount: number;
-  isConnected: boolean;
   availableDrops: ProductDropItem[];
-  hasAnyItems: boolean;
   nameInputRef?: RefObject<HTMLInputElement | null>;
   onDisplayNameChange: (name: string) => void;
   onSwitchRole: (role: UserRole) => void;
   onJumpToDrop: (dropId: string) => void;
-  onClearDeviceCache: () => void;
   onClearLiveRoom: () => void;
-  onLoadSamples: () => void;
+  onSignOut: () => void;
 }
 
 export function RightRail({
   isRoomAdmin,
   activeRole,
   displayName,
-  onlineCount,
-  isConnected,
   availableDrops,
-  hasAnyItems,
   nameInputRef,
   onDisplayNameChange,
   onSwitchRole,
   onJumpToDrop,
-  onClearDeviceCache,
   onClearLiveRoom,
-  onLoadSamples,
+  onSignOut,
 }: RightRailProps) {
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -104,7 +97,7 @@ export function RightRail({
             ref={nameInputRef}
             id="session-display-name"
             type="text"
-            maxLength={32}
+            maxLength={MAX_NAME_LENGTH}
             value={displayName}
             onChange={(e) => onDisplayNameChange(e.target.value)}
             placeholder={activeRole === 'admin' ? 'Host' : 'Enter name to buy fast'}
@@ -171,55 +164,35 @@ export function RightRail({
         )}
       </section>
 
-      {/* Ephemeral Device Cache Controls */}
+      {/* Room & Account Controls */}
       <section
-        aria-label="Temporary cache settings"
+        aria-label="Room and account controls"
         className="border-t border-zinc-200/70 pt-6"
       >
-        <div className="flex items-center gap-2 text-xs text-zinc-500">
-          <span>{isConnected ? 'Live relay' : 'Reconnecting'}</span>
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">
-            {onlineCount} {onlineCount === 1 ? 'person' : 'people'} here
-          </span>
-        </div>
-
-        <p className="mt-2.5 text-xs leading-relaxed text-zinc-500">
-          Held temporarily in device cache only. Nothing is written to a database.
+        <p className="text-xs leading-relaxed text-zinc-500">
+          Synced live with Firestore so drops, chat, and buyer claims persist across devices.
         </p>
 
         <div className="mt-4 flex flex-col items-start gap-1">
+          {isRoomAdmin && activeRole === 'admin' && (
+            <button
+              type="button"
+              onClick={onClearLiveRoom}
+              className="inline-flex min-h-9 items-center gap-2 text-xs text-zinc-600 transition-colors hover:text-red-700"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear live room for everyone</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={onClearDeviceCache}
+            onClick={onSignOut}
             className="inline-flex min-h-9 items-center gap-2 text-xs text-zinc-600 transition-colors hover:text-zinc-900"
           >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Clear my device cache</span>
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign out</span>
           </button>
-
-          {isRoomAdmin && activeRole === 'admin' && (
-            <>
-              <button
-                type="button"
-                onClick={onClearLiveRoom}
-                className="inline-flex min-h-9 items-center gap-2 text-xs text-zinc-600 transition-colors hover:text-red-700"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Clear live room for everyone</span>
-              </button>
-
-              {!hasAnyItems && (
-                <button
-                  type="button"
-                  onClick={onLoadSamples}
-                  className="inline-flex min-h-9 items-center gap-2 text-xs text-zinc-600 underline decoration-zinc-300 underline-offset-4 transition-colors hover:text-zinc-900"
-                >
-                  <span>Load sample drops</span>
-                </button>
-              )}
-            </>
-          )}
         </div>
       </section>
     </div>

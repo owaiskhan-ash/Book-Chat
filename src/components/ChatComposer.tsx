@@ -1,24 +1,40 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowUp } from 'lucide-react';
+import { MAX_MESSAGE_LENGTH } from '../shared/dropEngine';
 
 interface ChatComposerProps {
   placeholder: string;
-  onSendMessage: (text: string) => { ok: true } | { ok: false; error: string };
+  disabled?: boolean;
+  onSendMessage: (
+    text: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
-export function ChatComposer({ placeholder, onSendMessage }: ChatComposerProps) {
+export function ChatComposer({
+  placeholder,
+  disabled = false,
+  onSendMessage,
+}: ChatComposerProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const res = onSendMessage(text);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    if (sending || disabled) return;
+
+    setSending(true);
+    try {
+      const res = await onSendMessage(text);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setText('');
+      setError(null);
+    } finally {
+      setSending(false);
     }
-    setText('');
-    setError(null);
   };
 
   return (
@@ -31,20 +47,22 @@ export function ChatComposer({ placeholder, onSendMessage }: ChatComposerProps) 
           id="live-chat-input"
           type="text"
           value={text}
-          maxLength={500}
+          disabled={disabled || sending}
+          maxLength={MAX_MESSAGE_LENGTH}
           onChange={(e) => {
             setText(e.target.value);
             if (error) setError(null);
           }}
           placeholder={placeholder}
-          className="min-h-11 flex-1 rounded-xl border border-zinc-200/90 bg-white px-4 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-zinc-900 focus:outline-none"
+          className="min-h-11 flex-1 rounded-xl border border-zinc-200/90 bg-white px-4 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-zinc-900 focus:outline-none disabled:opacity-60"
         />
         <button
           type="submit"
+          disabled={disabled || sending}
           aria-label="Send message"
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
         >
-          <span>Send</span>
+          <span>{sending ? 'Sending...' : 'Send'}</span>
           <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </form>

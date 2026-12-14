@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin role marker document keyed by user UID.",
+      "type": "object",
+      "properties": {
+        "grantedBy": {
+          "type": "string",
+          "description": "UID of the admin who granted access.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["grantedBy", "createdAt"]
+    },
+    "DropRoom": {
+      "title": "DropRoom",
+      "description": "Parent live drop room document controlling active visibility and ownership.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Display title of the live drop room.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether the live room is open for signed-in buyers."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the admin who created the room.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when room was last updated."
+        }
+      },
+      "required": ["title", "isActive", "ownerId", "createdAt", "updatedAt"]
+    },
+    "ProductDrop": {
+      "title": "ProductDrop",
+      "description": "A live product posted by an admin that can be atomically claimed by the first buyer.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Product title.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "price": {
+          "type": "number",
+          "description": "Unit price in USD (greater than 0 and up to 1000000)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO currency code.",
+          "enum": ["USD"]
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional short description of the product.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional HTTPS image URL for the product photo.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.+)$"
+        },
+        "postedBy": {
+          "type": "string",
+          "description": "Display name of the admin who posted the drop.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "postedById": {
+          "type": "string",
+          "description": "UID of the admin who posted the drop.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "description": "Availability state of the product.",
+          "enum": ["available", "claimed"]
+        },
+        "claimedBy": {
+          "type": "string",
+          "description": "Display name of the first buyer who claimed the drop (empty when available).",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "claimedById": {
+          "type": "string",
+          "description": "UID of the buyer who claimed the drop (empty when available).",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "claimCode": {
+          "type": "string",
+          "description": "Short reference code assigned when claimed (empty when available).",
+          "minLength": 0,
+          "maxLength": 16,
+          "pattern": "^(|AR-[0-9]{4})$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when product was dropped."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest state transition."
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the product was claimed."
+        }
+      },
+      "required": [
+        "roomId",
+        "title",
+        "price",
+        "currency",
+        "note",
+        "imageUrl",
+        "postedBy",
+        "postedById",
+        "status",
+        "claimedBy",
+        "claimedById",
+        "claimCode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A live chat message posted in a drop room.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display name of the sender (no PII).",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "authorRole": {
+          "type": "string",
+          "description": "Role of the message author.",
+          "enum": ["admin", "buyer"]
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the authenticated author.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was sent."
+        }
+      },
+      "required": ["roomId", "authorName", "authorRole", "authorId", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role records keyed by Firebase Auth UID."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/DropRoom" },
+      "description": "Active live drop room configuration."
+    },
+    "/rooms/{roomId}/drops/{dropId}": {
+      "schema": { "$ref": "#/entities/ProductDrop" },
+      "description": "Live product drops inside a room with atomic first-buyer claims."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Live chat messages inside a room."
+    }
+  }
+}

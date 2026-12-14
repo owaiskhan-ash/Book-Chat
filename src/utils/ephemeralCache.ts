@@ -1,6 +1,6 @@
 import type { RoomState } from '../shared/dropEngine';
 
-const CACHE_KEY = 'aire_ephemeral_room_v1';
+const CACHE_KEY = 'aire_ephemeral_room_v2';
 const IDENTITY_KEY = 'aire_ephemeral_identity_v1';
 
 export interface CachedIdentity {

@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ImagePlus, X } from 'lucide-react';
-import { STUDIO_SAMPLE_ASSETS, validateDropInput } from '../shared/dropEngine';
-import { compressImageFile } from '../utils/ephemeralCache';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
+import {
+  MAX_IMAGE_URL_LENGTH,
+  MAX_NOTE_LENGTH,
+  MAX_TITLE_LENGTH,
+  validateDropInput,
+} from '../shared/dropEngine';
 
 interface DropProductModalProps {
   open: boolean;
@@ -11,7 +15,7 @@ interface DropProductModalProps {
     price: string;
     note: string;
     imageUrl?: string;
-  }) => { ok: true } | { ok: false; error: string };
+  }) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 export function DropProductModal({
@@ -22,12 +26,11 @@ export function DropProductModal({
   const [title, setTitle] = useState('');
   const [price, setPrice] = useState('');
   const [note, setNote] = useState('');
-  const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
+  const [imageUrl, setImageUrl] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [processingImage, setProcessingImage] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -37,7 +40,7 @@ export function DropProductModal({
     }, 30);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !submitting) {
         onClose();
       }
     };
@@ -46,61 +49,51 @@ export function DropProductModal({
       window.clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, submitting]);
 
   if (!open) return null;
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setProcessingImage(true);
-    setError(null);
-    try {
-      const dataUrl = await compressImageFile(file);
-      setImageUrl(dataUrl);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load image.');
-    } finally {
-      setProcessingImage(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    }
-  };
-
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const check = validateDropInput({ title, price, note });
+    if (submitting) return;
+
+    const check = validateDropInput({ title, price, note, imageUrl });
     if (!check.valid) {
       setError(check.error);
       return;
     }
 
-    const result = onSubmitDrop({
-      title: check.title,
-      price: String(check.price),
-      note: check.note,
-      imageUrl,
-    });
-
-    if (!result.ok) {
-      setError(result.error);
-      return;
-    }
-
-    setTitle('');
-    setPrice('');
-    setNote('');
-    setImageUrl(undefined);
+    setSubmitting(true);
     setError(null);
-    onClose();
+    try {
+      const result = await onSubmitDrop({
+        title: check.title,
+        price: String(check.price),
+        note: check.note,
+        imageUrl: check.imageUrl || undefined,
+      });
+
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+
+      setTitle('');
+      setPrice('');
+      setNote('');
+      setImageUrl('');
+      setError(null);
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/25 p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
+        if (e.target === e.currentTarget && !submitting) {
           onClose();
         }
       }}
@@ -125,6 +118,7 @@ export function DropProductModal({
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
             aria-label="Close drop product dialog"
             className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
@@ -147,7 +141,7 @@ export function DropProductModal({
                 id="drop-title"
                 type="text"
                 required
-                maxLength={80}
+                maxLength={MAX_TITLE_LENGTH}
                 value={title}
                 onChange={(e) => {
                   setTitle(e.target.value);
@@ -191,7 +185,7 @@ export function DropProductModal({
             <textarea
               id="drop-note"
               rows={2}
-              maxLength={240}
+              maxLength={MAX_NOTE_LENGTH}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Size, material, condition, or pickup note"
@@ -200,64 +194,24 @@ export function DropProductModal({
           </div>
 
           <div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-zinc-700">
-                Photo (optional, kept in cache only)
-              </span>
-              {imageUrl && (
-                <button
-                  type="button"
-                  onClick={() => setImageUrl(undefined)}
-                  className="text-xs text-zinc-500 hover:text-zinc-900"
-                >
-                  Remove photo
-                </button>
-              )}
-            </div>
-
-            {imageUrl ? (
-              <div className="mt-2 overflow-hidden rounded-lg border border-zinc-200 bg-[#F4F3F1]">
-                <img
-                  src={imageUrl}
-                  alt="Selected product preview"
-                  referrerPolicy="no-referrer"
-                  className="h-36 w-full object-cover"
-                />
-              </div>
-            ) : (
-              <div className="mt-2 flex flex-wrap items-center gap-2.5">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileChange}
-                  className="hidden"
-                  aria-label="Upload product photo"
-                />
-                <button
-                  type="button"
-                  disabled={processingImage}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap"
-                >
-                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{processingImage ? 'Preparing...' : 'Upload Photo'}</span>
-                </button>
-
-                <span className="text-xs text-zinc-400">or studio sample:</span>
-
-                {STUDIO_SAMPLE_ASSETS.map((sample) => (
-                  <button
-                    key={sample.id}
-                    type="button"
-                    onClick={() => setImageUrl(sample.imageUrl)}
-                    className="min-h-10 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap"
-                  >
-                    {sample.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <label
+              htmlFor="drop-image-url"
+              className="block text-xs font-medium text-zinc-700"
+            >
+              Photo URL (optional, https://)
+            </label>
+            <input
+              id="drop-image-url"
+              type="url"
+              maxLength={MAX_IMAGE_URL_LENGTH}
+              value={imageUrl}
+              onChange={(e) => {
+                setImageUrl(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="https://..."
+              className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+            />
           </div>
 
           {error && (
@@ -269,6 +223,7 @@ export function DropProductModal({
           <div className="flex items-center justify-end gap-3 border-t border-zinc-100 pt-5">
             <button
               type="button"
+              disabled={submitting}
               onClick={onClose}
               className="min-h-10 rounded-lg px-4 py-2 text-sm text-zinc-600 transition-colors hover:text-zinc-900 whitespace-nowrap"
             >
@@ -276,9 +231,10 @@ export function DropProductModal({
             </button>
             <button
               type="submit"
-              className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+              disabled={submitting}
+              className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
             >
-              Post Live Drop
+              {submitting ? 'Posting...' : 'Post Live Drop'}
             </button>
           </div>
         </form>

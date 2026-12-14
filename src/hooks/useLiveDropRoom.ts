@@ -1,25 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  addChatMessage,
-  addProductDrop,
-  claimProductDrop,
-  createEmptyRoomState,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  LIVE_ROOM_ID,
+  OperationType,
+} from '../firebase';
+import {
   generateClaimCode,
-  mergeFeedItem,
-  relistProductDrop,
+  mergeLiveFeed,
+  sanitizeDisplayName,
+  validateChatInput,
+  validateDropInput,
+  type ChatMessageItem,
   type ProductDropItem,
-  type RoomState,
   type UserRole,
 } from '../shared/dropEngine';
-import type { ClientEvent, ServerEvent } from '../shared/protocol';
-import {
-  clearDeviceCache,
-  loadCachedIdentity,
-  loadCachedRoomState,
-  saveCachedIdentity,
-  saveCachedRoomState,
-  type CachedIdentity,
-} from '../utils/ephemeralCache';
 
 export interface FeedbackBanner {
   id: string;
@@ -27,40 +48,65 @@ export interface FeedbackBanner {
   message: string;
 }
 
-function getRequestedRoleFromUrl(): UserRole {
-  if (typeof window === 'undefined') return 'admin';
+function isBuyerInviteUrl(): boolean {
+  if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
-  return params.get('role') === 'buyer' ? 'buyer' : 'admin';
+  return params.get('role') === 'buyer';
+}
+
+function toMillis(value: unknown, fallback: number): number {
+  if (value instanceof Timestamp) {
+    return value.toMillis();
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toMillis' in value &&
+    typeof (value as { toMillis: unknown }).toMillis === 'function'
+  ) {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+}
+
+function createDocId(prefix: string): string {
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : Math.random().toString(36).slice(2, 12);
+  return `${prefix}_${Date.now()}_${rand}`;
 }
 
 export function useLiveDropRoom() {
-  const urlRequestedRole = getRequestedRoleFromUrl();
-  const isLockedBuyer = urlRequestedRole === 'buyer';
+  const isBuyerInvite = isBuyerInviteUrl();
 
-  const [identity, setIdentity] = useState<CachedIdentity>(() => loadCachedIdentity());
-  const [isRoomAdmin, setIsRoomAdmin] = useState<boolean>(!isLockedBuyer);
-  const [activeRole, setActiveRole] = useState<UserRole>(isLockedBuyer ? 'buyer' : 'admin');
-  const cachedOnBoot = useRef<RoomState | null>(loadCachedRoomState());
-  const [roomState, setRoomState] = useState<RoomState>(
-    () => cachedOnBoot.current ?? createEmptyRoomState('local_boot')
-  );
-  const [hasHydrated, setHasHydrated] = useState<boolean>(Boolean(cachedOnBoot.current));
-  const [onlineCount, setOnlineCount] = useState<number>(1);
-  const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [isRoomAdmin, setIsRoomAdmin] = useState(false);
+  const [activeRole, setActiveRole] = useState<UserRole>('buyer');
+  const [adminName, setAdminName] = useState('Host');
+  const [buyerName, setBuyerName] = useState('');
+
+  const [roomActive, setRoomActive] = useState(false);
+  const [roomChecked, setRoomChecked] = useState(false);
+  const [drops, setDrops] = useState<ProductDropItem[]>([]);
+  const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [dropsLoaded, setDropsLoaded] = useState(false);
+  const [messagesLoaded, setMessagesLoaded] = useState(false);
+
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [claimingDropId, setClaimingDropId] = useState<string | null>(null);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
-  const identityRef = useRef(identity);
-  identityRef.current = identity;
 
-  useEffect(() => {
-    if (hasHydrated) return;
-    const timer = window.setTimeout(() => setHasHydrated(true), 600);
-    return () => window.clearTimeout(timer);
-  }, [hasHydrated]);
+  // Re-throw structured Firestore errors during render so ErrorBoundary catches them cleanly
+  if (fatalError) {
+    throw fatalError;
+  }
 
   const showFeedback = useCallback(
     (message: string, tone: FeedbackBanner['tone'] = 'neutral') => {
@@ -75,164 +121,275 @@ export function useLiveDropRoom() {
     []
   );
 
-  const sendEvent = useCallback((event: ClientEvent): boolean => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(event));
-      return true;
-    }
-    return false;
-  }, []);
-
-  // Persist volatile copy in device sessionStorage only (auto-clears on tab close)
   useEffect(() => {
-    saveCachedRoomState(roomState);
-  }, [roomState]);
-
-  useEffect(() => {
-    saveCachedIdentity(identity);
-  }, [identity]);
-
-  useEffect(() => {
-    let disposed = false;
-    let retryMs = 800;
-
-    const connect = () => {
-      if (disposed) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws`;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
-        if (disposed) {
-          ws.close();
-          return;
-        }
-        retryMs = 800;
-        setIsConnected(true);
-        const current = identityRef.current;
-        const hello: ClientEvent = {
-          type: 'hello',
-          clientId: current.clientId,
-          requestedRole: urlRequestedRole,
-          displayName: isLockedBuyer ? current.buyerName || 'Guest' : current.adminName,
-        };
-        ws.send(JSON.stringify(hello));
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(String(event.data)) as ServerEvent;
-          switch (msg.type) {
-            case 'room:init':
-              setRoomState(msg.state);
-              setHasHydrated(true);
-              setIsRoomAdmin(msg.isAdmin);
-              if (!msg.isAdmin) {
-                setActiveRole('buyer');
-              }
-              setOnlineCount(msg.onlineCount);
-              break;
-
-            case 'presence:update':
-              setOnlineCount(msg.onlineCount);
-              break;
-
-            case 'feed:item':
-              setRoomState((prev) => ({
-                ...prev,
-                items: mergeFeedItem(prev.items, msg.item),
-              }));
-              break;
-
-            case 'product:claimed':
-              setClaimingDropId((current) =>
-                current === msg.drop.id ? null : current
-              );
-              setRoomState((prev) => ({
-                ...prev,
-                items: mergeFeedItem(mergeFeedItem(prev.items, msg.drop), msg.notice),
-              }));
-              if (msg.drop.claimedById === identityRef.current.clientId) {
-                showFeedback(
-                  `You claimed ${msg.drop.title} (${msg.drop.claimCode}).`,
-                  'success'
-                );
-              }
-              break;
-
-            case 'product:relisted':
-              setRoomState((prev) => ({
-                ...prev,
-                items: mergeFeedItem(mergeFeedItem(prev.items, msg.drop), msg.notice),
-              }));
-              break;
-
-            case 'claim:rejected':
-              setClaimingDropId((current) =>
-                current === msg.dropId ? null : current
-              );
-              if (msg.existingDrop) {
-                setRoomState((prev) => ({
-                  ...prev,
-                  items: mergeFeedItem(prev.items, msg.existingDrop!),
-                }));
-              }
-              showFeedback(msg.reason, 'error');
-              break;
-
-            case 'room:reset':
-              setRoomState(msg.state);
-              break;
-
-            case 'error':
-              showFeedback(msg.message, 'error');
-              break;
-          }
-        } catch {
-          // Ignore malformed frames
-        }
-      };
-
-      ws.onclose = () => {
-        if (disposed) return;
-        setIsConnected(false);
-        reconnectTimerRef.current = window.setTimeout(() => {
-          retryMs = Math.min(retryMs * 1.5, 5000);
-          connect();
-        }, retryMs);
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    };
-
-    connect();
-
     return () => {
-      disposed = true;
-      if (reconnectTimerRef.current) {
-        window.clearTimeout(reconnectTimerRef.current);
-      }
       if (feedbackTimerRef.current) {
         window.clearTimeout(feedbackTimerRef.current);
       }
-      wsRef.current?.close();
     };
-  }, [isLockedBuyer, showFeedback, urlRequestedRole]);
+  }, []);
 
-  const currentDisplayName =
-    activeRole === 'admin' ? identity.adminName : identity.buyerName;
+  // Auth Readiness Gate
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setRoomChecked(false);
+      setRoomActive(false);
+      setDrops([]);
+      setMessages([]);
+      setDropsLoaded(false);
+      setMessagesLoaded(false);
+
+      if (!nextUser) {
+        setIsRoomAdmin(false);
+        setActiveRole('buyer');
+        setAuthReady(true);
+        return;
+      }
+
+      const defaultName = sanitizeDisplayName(
+        nextUser.displayName ?? '',
+        'Guest'
+      );
+      setBuyerName((prev) => (prev.trim() ? prev : defaultName));
+      setAdminName((prev) =>
+        prev.trim() && prev !== 'Host'
+          ? prev
+          : sanitizeDisplayName(nextUser.displayName ?? '', 'Host')
+      );
+
+      let adminFlag =
+        nextUser.emailVerified &&
+        nextUser.email === BOOTSTRAP_ADMIN_EMAIL;
+
+      if (!adminFlag && nextUser.emailVerified) {
+        const adminPath = `admins/${nextUser.uid}`;
+        try {
+          const adminSnap = await getDoc(doc(db, 'admins', nextUser.uid));
+          adminFlag = adminSnap.exists();
+        } catch (error) {
+          try {
+            handleFirestoreError(error, OperationType.GET, adminPath);
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+          setAuthReady(true);
+          return;
+        }
+      }
+
+      setIsRoomAdmin(adminFlag);
+      setActiveRole(adminFlag && !isBuyerInvite ? 'admin' : 'buyer');
+      setAuthReady(true);
+    });
+
+    return unsubscribe;
+  }, [isBuyerInvite]);
+
+  // Verify or initialize parent /rooms/live document once authenticated
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady || !uid) return;
+
+    let cancelled = false;
+    const roomPath = `rooms/${LIVE_ROOM_ID}`;
+    const roomRef = doc(db, 'rooms', LIVE_ROOM_ID);
+
+    const ensureRoom = async () => {
+      try {
+        const snap = await getDoc(roomRef);
+        if (cancelled) return;
+
+        if (snap.exists()) {
+          const data = snap.data();
+          setRoomActive(Boolean(data.isActive));
+          setRoomChecked(true);
+          return;
+        }
+
+        if (isRoomAdmin) {
+          await setDoc(roomRef, {
+            title: 'Aire Live Drop',
+            isActive: true,
+            ownerId: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!cancelled) {
+            setRoomActive(true);
+            setRoomChecked(true);
+          }
+        } else {
+          setRoomActive(false);
+          setRoomChecked(true);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          try {
+            handleFirestoreError(error, OperationType.WRITE, roomPath);
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      }
+    };
+
+    ensureRoom();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isRoomAdmin, user?.uid]);
+
+  // Bounded live listeners for drops and messages (strictly gated on authReady, user, and roomActive)
+  useEffect(() => {
+    const uid = user?.uid;
+    if (!authReady || !uid || !roomActive) return;
+
+    const dropsPath = `rooms/${LIVE_ROOM_ID}/drops`;
+    const messagesPath = `rooms/${LIVE_ROOM_ID}/messages`;
+
+    const dropsQuery = query(
+      collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
+      where('roomId', '==', LIVE_ROOM_ID),
+      limit(100)
+    );
+
+    const messagesQuery = query(
+      collection(db, 'rooms', LIVE_ROOM_ID, 'messages'),
+      where('roomId', '==', LIVE_ROOM_ID),
+      limit(100)
+    );
+
+    const unsubDrops = onSnapshot(
+      dropsQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const parsed: ProductDropItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const status = data.status === 'claimed' ? 'claimed' : 'available';
+          return {
+            id: d.id,
+            kind: 'product',
+            title: String(data.title ?? ''),
+            price: Number(data.price ?? 0),
+            currency: String(data.currency ?? 'USD'),
+            note: String(data.note ?? ''),
+            imageUrl:
+              typeof data.imageUrl === 'string' && data.imageUrl.length > 0
+                ? data.imageUrl
+                : undefined,
+            postedBy: String(data.postedBy ?? 'Host'),
+            postedById:
+              typeof data.postedById === 'string' ? data.postedById : undefined,
+            createdAt: toMillis(data.createdAt, now),
+            status,
+            claimedBy:
+              status === 'claimed' && typeof data.claimedBy === 'string'
+                ? data.claimedBy
+                : undefined,
+            claimedById:
+              status === 'claimed' && typeof data.claimedById === 'string'
+                ? data.claimedById
+                : undefined,
+            claimCode:
+              status === 'claimed' && typeof data.claimCode === 'string'
+                ? data.claimCode
+                : undefined,
+            claimedAt:
+              status === 'claimed'
+                ? toMillis(data.claimedAt, now)
+                : undefined,
+          };
+        });
+        setDrops(parsed);
+        setDropsLoaded(true);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, dropsPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    const unsubMessages = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const parsed: ChatMessageItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            kind: 'chat',
+            authorName: String(data.authorName ?? 'Guest'),
+            authorRole: data.authorRole === 'admin' ? 'admin' : 'buyer',
+            authorId: String(data.authorId ?? ''),
+            text: String(data.text ?? ''),
+            createdAt: toMillis(data.createdAt, now),
+          };
+        });
+        setMessages(parsed);
+        setMessagesLoaded(true);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, messagesPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    return () => {
+      unsubDrops();
+      unsubMessages();
+    };
+  }, [authReady, roomActive, user?.uid]);
+
+  const items = useMemo(
+    () => mergeLiveFeed(drops, messages),
+    [drops, messages]
+  );
+
+  const handleSignIn = useCallback(async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Sign-in was cancelled.';
+      setAuthError(
+        msg.includes('popup-closed-by-user')
+          ? 'Sign-in window was closed. Click below to try again.'
+          : msg
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    try {
+      await signOut(auth);
+    } catch (error) {
+      showFeedback(
+        error instanceof Error ? error.message : 'Could not sign out.',
+        'error'
+      );
+    }
+  }, [showFeedback]);
+
+  const currentDisplayName = activeRole === 'admin' ? adminName : buyerName;
 
   const updateDisplayName = useCallback(
     (name: string) => {
-      setIdentity((prev) =>
-        activeRole === 'admin'
-          ? { ...prev, adminName: name }
-          : { ...prev, buyerName: name }
-      );
+      if (activeRole === 'admin') {
+        setAdminName(name);
+      } else {
+        setBuyerName(name);
+      }
     },
     [activeRole]
   );
@@ -246,190 +403,274 @@ export function useLiveDropRoom() {
   );
 
   const sendChat = useCallback(
-    (text: string): { ok: true } | { ok: false; error: string } => {
-      const trimmed = text.trim();
-      if (!trimmed) {
-        return { ok: false, error: 'Type a message before sending.' };
+    async (text: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!user) {
+        return { ok: false, error: 'Sign in to send a message.' };
+      }
+      if (!roomActive) {
+        return { ok: false, error: 'The live room is not open yet.' };
       }
 
-      const clientMessageId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const displayName =
-        activeRole === 'admin'
-          ? identity.adminName.trim() || 'Host'
-          : identity.buyerName.trim() || 'Guest';
+      const check = validateChatInput(text);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
 
-      const sent = sendEvent({
-        type: 'chat:send',
-        clientMessageId,
-        text: trimmed,
-        displayName,
-        asRole: activeRole,
-      });
+      const messageId = createDocId('msg');
+      const messagePath = `rooms/${LIVE_ROOM_ID}/messages/${messageId}`;
+      const effectiveRole: UserRole =
+        isRoomAdmin && activeRole === 'admin' ? 'admin' : 'buyer';
+      const authorName = sanitizeDisplayName(
+        effectiveRole === 'admin' ? adminName : buyerName,
+        effectiveRole === 'admin' ? 'Host' : 'Guest'
+      );
 
-      if (!sent) {
-        // Fallback to local temporary device cache if offline
-        const local = addChatMessage(roomState, {
-          id: clientMessageId,
-          authorName: displayName,
-          authorRole: activeRole,
-          authorId: identity.clientId,
-          text: trimmed,
-          createdAt: Date.now(),
+      try {
+        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'messages', messageId), {
+          roomId: LIVE_ROOM_ID,
+          authorName,
+          authorRole: effectiveRole,
+          authorId: user.uid,
+          text: check.text,
+          createdAt: serverTimestamp(),
         });
-        if (!local.ok) return { ok: false, error: local.error };
-        setRoomState(local.state);
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, messagePath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not send message.' };
       }
-
-      return { ok: true };
     },
-    [activeRole, identity, roomState, sendEvent]
+    [activeRole, adminName, buyerName, isRoomAdmin, roomActive, user]
   );
 
   const dropProduct = useCallback(
-    (input: {
+    async (input: {
       title: string;
       price: string;
       note: string;
       imageUrl?: string;
-    }): { ok: true } | { ok: false; error: string } => {
-      if (!isRoomAdmin) {
+    }): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!user || !isRoomAdmin) {
         return { ok: false, error: 'Only the room admin can post live products.' };
       }
+      if (!roomActive) {
+        return { ok: false, error: 'The live room is still initializing.' };
+      }
 
-      const clientDropId = `drop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const displayName = identity.adminName.trim() || 'Host';
-
-      const previewCheck = addProductDrop(roomState, {
-        id: clientDropId,
+      const check = validateDropInput({
         title: input.title,
         price: input.price,
         note: input.note,
         imageUrl: input.imageUrl,
-        postedBy: displayName,
-        createdAt: Date.now(),
       });
-
-      if (!previewCheck.ok) {
-        return { ok: false, error: previewCheck.error };
+      if (!check.valid) {
+        return { ok: false, error: check.error };
       }
 
-      const sent = sendEvent({
-        type: 'product:drop',
-        clientDropId,
-        title: previewCheck.item.title,
-        price: previewCheck.item.price,
-        note: previewCheck.item.note,
-        imageUrl: previewCheck.item.imageUrl,
-        displayName,
-      });
+      const dropId = createDocId('drop');
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      const postedBy = sanitizeDisplayName(adminName, 'Host');
 
-      if (!sent) {
-        setRoomState(previewCheck.state);
+      try {
+        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
+          roomId: LIVE_ROOM_ID,
+          title: check.title,
+          price: check.price,
+          currency: 'USD',
+          note: check.note,
+          imageUrl: check.imageUrl,
+          postedBy,
+          postedById: user.uid,
+          status: 'available',
+          claimedBy: '',
+          claimedById: '',
+          claimCode: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showFeedback(`Posted "${check.title}" live in chat.`, 'neutral');
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not post live product.' };
       }
-
-      showFeedback(`Posted "${previewCheck.item.title}" live in chat.`, 'neutral');
-      return { ok: true };
     },
-    [identity.adminName, isRoomAdmin, roomState, sendEvent, showFeedback]
+    [adminName, isRoomAdmin, roomActive, showFeedback, user]
   );
 
   const claimProduct = useCallback(
-    (drop: ProductDropItem, explicitBuyerName?: string): boolean => {
-      const buyerName = (explicitBuyerName ?? identity.buyerName).trim();
-      if (!buyerName) {
+    async (
+      drop: ProductDropItem,
+      explicitBuyerName?: string
+    ): Promise<boolean> => {
+      if (!user) {
+        showFeedback('Sign in to claim this piece.', 'error');
+        return false;
+      }
+
+      const safeName = (explicitBuyerName ?? buyerName)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 32);
+      if (!safeName) {
         showFeedback('Enter your name to claim this piece.', 'error');
         return false;
       }
 
-      if (explicitBuyerName && explicitBuyerName.trim() !== identity.buyerName) {
-        setIdentity((prev) => ({ ...prev, buyerName: explicitBuyerName.trim() }));
+      if (explicitBuyerName && safeName !== buyerName) {
+        setBuyerName(safeName);
       }
 
       setClaimingDropId(drop.id);
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      const dropRef = doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id);
+      const claimCode = generateClaimCode();
 
-      const sent = sendEvent({
-        type: 'product:claim',
-        dropId: drop.id,
-        buyerName,
-      });
+      try {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(dropRef);
+          if (!snap.exists()) {
+            throw new Error('DROP_NOT_FOUND');
+          }
+          const data = snap.data();
+          if (data.status !== 'available') {
+            throw new Error(
+              `ALREADY_CLAIMED:${String(data.claimedBy || 'another buyer')}`
+            );
+          }
 
-      if (!sent) {
-        const local = claimProductDrop(roomState, {
-          dropId: drop.id,
-          buyerId: identity.clientId,
-          buyerName,
-          claimedAt: Date.now(),
-          claimCode: generateClaimCode(),
-          noticeId: `notice_${Date.now()}`,
+          tx.update(dropRef, {
+            status: 'claimed',
+            claimedBy: safeName,
+            claimedById: user.uid,
+            claimCode,
+            claimedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
         });
-        setClaimingDropId(null);
-        if (!local.ok) {
-          showFeedback(local.message, 'error');
-          return false;
-        }
-        setRoomState(local.state);
-        showFeedback(`You claimed ${drop.title} (${local.drop.claimCode}).`, 'success');
-      }
 
-      return true;
+        showFeedback(`You claimed ${drop.title} (${claimCode}).`, 'success');
+        return true;
+      } catch (error) {
+        if (error instanceof Error) {
+          if (error.message === 'DROP_NOT_FOUND') {
+            showFeedback('This piece is no longer in the room.', 'error');
+            return false;
+          }
+          if (error.message.startsWith('ALREADY_CLAIMED:')) {
+            const winner = error.message.slice('ALREADY_CLAIMED:'.length);
+            showFeedback(`Already claimed by ${winner}.`, 'error');
+            return false;
+          }
+        }
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return false;
+      } finally {
+        setClaimingDropId((current) => (current === drop.id ? null : current));
+      }
     },
-    [identity.buyerName, identity.clientId, roomState, sendEvent, showFeedback]
+    [buyerName, showFeedback, user]
   );
 
   const relistProduct = useCallback(
-    (dropId: string) => {
-      if (!isRoomAdmin) return;
-      const sent = sendEvent({
-        type: 'product:relist',
-        dropId,
-      });
-      if (!sent) {
-        const local = relistProductDrop(roomState, {
-          dropId,
-          relistedAt: Date.now(),
-          noticeId: `notice_${Date.now()}`,
+    async (dropId: string) => {
+      if (!user || !isRoomAdmin) return;
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      try {
+        await updateDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
+          status: 'available',
+          claimedBy: '',
+          claimedById: '',
+          claimCode: '',
+          claimedAt: deleteField(),
+          updatedAt: serverTimestamp(),
         });
-        if (local.ok) {
-          setRoomState(local.state);
+        showFeedback('Piece relisted as available.', 'neutral');
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
         }
       }
-      showFeedback('Piece relisted as available.', 'neutral');
     },
-    [isRoomAdmin, roomState, sendEvent, showFeedback]
+    [isRoomAdmin, showFeedback, user]
   );
 
-  const clearLiveRoom = useCallback(() => {
-    if (!isRoomAdmin) return;
-    clearDeviceCache();
-    const sent = sendEvent({ type: 'room:clear' });
-    if (!sent) {
-      setRoomState(createEmptyRoomState(`sess_${Date.now()}`));
+  const clearLiveRoom = useCallback(async () => {
+    if (!user || !isRoomAdmin) return;
+    const roomPath = `rooms/${LIVE_ROOM_ID}`;
+    try {
+      const [dropsSnap, msgsSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
+            where('roomId', '==', LIVE_ROOM_ID),
+            limit(200)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'rooms', LIVE_ROOM_ID, 'messages'),
+            where('roomId', '==', LIVE_ROOM_ID),
+            limit(200)
+          )
+        ),
+      ]);
+
+      const allDocs = [...dropsSnap.docs, ...msgsSnap.docs];
+      if (allDocs.length === 0) {
+        showFeedback('The live room is already clear.', 'neutral');
+        return;
+      }
+
+      const batch = writeBatch(db);
+      for (const d of allDocs) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+      showFeedback('Live room cleared for everyone.', 'neutral');
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, roomPath);
+      } catch (wrapped) {
+        setFatalError(wrapped as Error);
+      }
     }
-    showFeedback('Live room and temporary cache cleared.', 'neutral');
-  }, [isRoomAdmin, sendEvent, showFeedback]);
+  }, [isRoomAdmin, showFeedback, user]);
 
-  const clearOnlyDeviceCache = useCallback(() => {
-    clearDeviceCache();
-    setRoomState(createEmptyRoomState(`local_${Date.now()}`));
-    showFeedback('Temporary device cache cleared.', 'neutral');
-  }, [showFeedback]);
-
-  const loadSampleDrops = useCallback(() => {
-    if (!isRoomAdmin) return;
-    sendEvent({ type: 'room:seed' });
-  }, [isRoomAdmin, sendEvent]);
+  const hasHydrated =
+    authReady &&
+    (!user || (roomChecked && (!roomActive || (dropsLoaded && messagesLoaded))));
 
   return {
-    roomState,
-    clientId: identity.clientId,
+    authReady,
+    user,
+    isBuyerInvite,
+    signingIn,
+    authError,
+    handleSignIn,
+    handleSignOut,
+    items,
+    clientId: user?.uid ?? '',
     isRoomAdmin,
-    isLockedBuyer,
     activeRole,
     currentDisplayName,
-    adminName: identity.adminName,
-    buyerName: identity.buyerName,
-    onlineCount,
-    isConnected,
+    adminName,
+    buyerName,
+    roomActive,
     hasHydrated,
     feedback,
     claimingDropId,
@@ -441,7 +682,5 @@ export function useLiveDropRoom() {
     claimProduct,
     relistProduct,
     clearLiveRoom,
-    clearOnlyDeviceCache,
-    loadSampleDrops,
   };
 }

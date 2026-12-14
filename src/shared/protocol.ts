@@ -41,9 +41,6 @@ export type ClientEvent =
     }
   | {
       type: 'room:clear';
-    }
-  | {
-      type: 'room:seed';
     };
 
 export type ServerEvent =

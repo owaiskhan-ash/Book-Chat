@@ -1,0 +1,246 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ashketchupkeke@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isRoomActive(roomId) {
+      return isValidId(roomId)
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.isActive == true;
+    }
+
+    // ---------------------------------------------------------
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // ---------------------------------------------------------
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['grantedBy', 'createdAt'])
+        && isValidId(data.grantedBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.isActive is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductDrop(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'title', 'price', 'currency', 'note', 'imageUrl',
+          'postedBy', 'postedById', 'status', 'claimedBy', 'claimedById',
+          'claimCode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'title', 'price', 'currency', 'note', 'imageUrl',
+          'postedBy', 'postedById', 'status', 'claimedBy', 'claimedById',
+          'claimCode', 'createdAt', 'updatedAt', 'claimedAt'
+        ])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.price is number && data.price > 0 && data.price <= 1000000
+        && data.currency is string && data.currency == 'USD'
+        && data.note is string && data.note.size() <= 240
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && (data.imageUrl == '' || data.imageUrl.matches('^https://.+$'))
+        && data.postedBy is string && data.postedBy.size() >= 1 && data.postedBy.size() <= 32
+        && isValidId(data.postedById)
+        && data.status is string && (data.status == 'available' || data.status == 'claimed')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (
+          (
+            data.status == 'available'
+            && data.claimedBy is string && data.claimedBy == ''
+            && data.claimedById is string && data.claimedById == ''
+            && data.claimCode is string && data.claimCode == ''
+            && (!('claimedAt' in data) || data.claimedAt == null)
+          ) || (
+            data.status == 'claimed'
+            && data.claimedBy is string && data.claimedBy.size() >= 1 && data.claimedBy.size() <= 32
+            && isValidId(data.claimedById)
+            && data.claimCode is string && data.claimCode.size() >= 7 && data.claimCode.size() <= 16
+            && data.claimCode.matches('^AR-[0-9]{4}$')
+            && ('claimedAt' in data) && data.claimedAt is timestamp
+          )
+        );
+    }
+
+    function isValidChatMessage(data, roomId) {
+      return data.keys().hasAll(['roomId', 'authorName', 'authorRole', 'authorId', 'text', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'authorName', 'authorRole', 'authorId', 'text', 'createdAt'])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 32
+        && data.authorRole is string && (data.authorRole == 'admin' || data.authorRole == 'buyer')
+        && isValidId(data.authorId)
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /admins/{adminId}
+    // ---------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdminRecord(incoming())
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /rooms/{roomId}
+    // ---------------------------------------------------------
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId) && (resource == null || existing().isActive == true || isAdmin());
+      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow create: if isAdmin()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(roomId);
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/drops/{dropId}
+      // -------------------------------------------------------
+      match /drops/{dropId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(dropId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow create: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(dropId)
+          && isValidProductDrop(incoming(), roomId)
+          && incoming().postedById == request.auth.uid
+          && incoming().status == 'available'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isRoomActive(roomId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(dropId)
+          && isValidProductDrop(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().postedById == existing().postedById
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Admin relist or details update (Admin override for terminal state)
+            (
+              isAdmin()
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'updatedAt', 'title', 'price', 'note', 'imageUrl'
+              ])
+            )
+            ||
+            // Action 2: First-buyer atomic claim (strictly locked when already claimed)
+            (
+              existing().status == 'available'
+              && incoming().status == 'claimed'
+              && incoming().claimedById == request.auth.uid
+              && incoming().claimedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'updatedAt'
+              ])
+              && isRoomActive(roomId)
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(roomId) && isValidId(dropId);
+      }
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/messages/{messageId}
+      // -------------------------------------------------------
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow list: if isSignedIn()
+          && isValidId(roomId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), roomId)
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (incoming().authorRole == 'buyer' || isAdmin())
+          && isRoomActive(roomId);
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+  }
+}

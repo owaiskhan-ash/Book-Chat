@@ -1,0 +1,58 @@
+import { useState, type FormEvent } from 'react';
+import { ArrowUp } from 'lucide-react';
+
+interface ChatComposerProps {
+  placeholder: string;
+  onSendMessage: (text: string) => { ok: true } | { ok: false; error: string };
+}
+
+export function ChatComposer({ placeholder, onSendMessage }: ChatComposerProps) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const res = onSendMessage(text);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    setText('');
+    setError(null);
+  };
+
+  return (
+    <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-2.5 sm:py-4 backdrop-blur-sm">
+      <form onSubmit={handleSubmit} noValidate className="flex items-center gap-2.5">
+        <label htmlFor="live-chat-input" className="sr-only">
+          Chat message
+        </label>
+        <input
+          id="live-chat-input"
+          type="text"
+          value={text}
+          maxLength={500}
+          onChange={(e) => {
+            setText(e.target.value);
+            if (error) setError(null);
+          }}
+          placeholder={placeholder}
+          className="min-h-11 flex-1 rounded-xl border border-zinc-200/90 bg-white px-4 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-zinc-900 focus:outline-none"
+        />
+        <button
+          type="submit"
+          aria-label="Send message"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+        >
+          <span>Send</span>
+          <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </form>
+      {error && (
+        <p role="alert" className="mt-2 text-xs text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

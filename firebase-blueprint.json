@@ -35,6 +35,12 @@
           "type": "boolean",
           "description": "Whether the live room is open for public browsing and signed-in buyers."
         },
+        "pinnedNote": {
+          "type": "string",
+          "description": "Optional pinned host rules or announcement displayed at the top of the room.",
+          "minLength": 0,
+          "maxLength": 280
+        },
         "ownerId": {
           "type": "string",
           "description": "UID of the admin who created the room.",
@@ -310,6 +316,165 @@
         }
       },
       "required": ["roomId", "authorName", "authorRole", "authorId", "text", "createdAt"]
+    },
+    "BookDraft": {
+      "title": "BookDraft",
+      "description": "Admin-only private book draft queued ahead of a scheduled drop.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Book title.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "author": {
+          "type": "string",
+          "description": "Optional book author.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "condition": {
+          "type": "string",
+          "description": "Optional book condition.",
+          "enum": ["", "New", "Like New", "Good", "Fair"]
+        },
+        "price": {
+          "type": "number",
+          "description": "Unit price (greater than 0 and up to 1000000)."
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO currency code.",
+          "enum": ["USD", "INR", "EUR", "GBP", "SGD", "AUD", "CAD"]
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional short description of the book or pickup details.",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "imageUrl": {
+          "type": "string",
+          "description": "Optional HTTPS image URL for the photo.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.+)$"
+        },
+        "photoId": {
+          "type": "string",
+          "description": "Optional ID of an uploaded photo in the room's photos subcollection.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "holdMinutes": {
+          "type": "number",
+          "description": "Reservation hold timer duration in minutes (0 disables timer).",
+          "enum": [0, 10, 15, 30, 60]
+        },
+        "postedById": {
+          "type": "string",
+          "description": "UID of the admin who prepared the draft.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when draft was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when draft was last updated."
+        }
+      },
+      "required": [
+        "roomId",
+        "title",
+        "price",
+        "currency",
+        "note",
+        "imageUrl",
+        "postedById",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryDetails": {
+      "title": "DeliveryDetails",
+      "description": "Private buyer contact and shipping/pickup details keyed by {dropId}_{buyerId}, readable only by the winning buyer and room admin.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dropId": {
+          "type": "string",
+          "description": "Claimed drop ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerId": {
+          "type": "string",
+          "description": "UID of the winning buyer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contactHandle": {
+          "type": "string",
+          "description": "Private buyer contact handle (Instagram, WhatsApp, or phone).",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shippingAddress": {
+          "type": "string",
+          "description": "Optional private shipping address or pickup location.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "deliveryNote": {
+          "type": "string",
+          "description": "Optional private delivery or bundle note.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when delivery details were submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when delivery details were last updated."
+        }
+      },
+      "required": [
+        "roomId",
+        "dropId",
+        "buyerId",
+        "contactHandle",
+        "shippingAddress",
+        "deliveryNote",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -319,11 +484,19 @@
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/DropRoom" },
-      "description": "Active live drop room configuration."
+      "description": "Active live drop room configuration and optional pinned announcement."
     },
     "/rooms/{roomId}/drops/{dropId}": {
       "schema": { "$ref": "#/entities/ProductDrop" },
       "description": "Live book/product drops inside a room with atomic first-buyer claims and hold timers."
+    },
+    "/rooms/{roomId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/BookDraft" },
+      "description": "Private host-only book draft queue prepared before scheduled drops."
+    },
+    "/rooms/{roomId}/deliveries/{deliveryId}": {
+      "schema": { "$ref": "#/entities/DeliveryDetails" },
+      "description": "Strictly isolated PII subcollection storing private buyer shipping/contact details readable only by the winning buyer and room admin."
     },
     "/rooms/{roomId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/DropPhoto" },

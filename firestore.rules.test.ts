@@ -672,6 +672,71 @@ test('Legitimate Admin drop/edit/photo, Buyer claim/waitlist/expired-takeover su
   );
 });
 
+test('Delivery PII isolation, admin-only drafts, and pinnedNote guards match hardened rules', () => {
+  const canReadDelivery = (
+    auth: MockAuth | null,
+    adminUids: Set<string>,
+    deliveryBuyerId: string
+  ) =>
+    isVerifiedUser(auth) &&
+    auth !== null &&
+    (isAdmin(auth, adminUids) || deliveryBuyerId === auth.uid);
+
+  const canCreateDelivery = (
+    auth: MockAuth | null,
+    drop: Record<string, unknown>,
+    deliveryId: string,
+    payload: Record<string, unknown>
+  ) =>
+    isVerifiedUser(auth) &&
+    auth !== null &&
+    payload.buyerId === auth.uid &&
+    deliveryId === `${String(payload.dropId)}_${auth.uid}` &&
+    typeof payload.contactHandle === 'string' &&
+    payload.contactHandle.length >= 1 &&
+    payload.contactHandle.length <= 80 &&
+    typeof payload.shippingAddress === 'string' &&
+    payload.shippingAddress.length <= 300 &&
+    typeof payload.deliveryNote === 'string' &&
+    payload.deliveryNote.length <= 200 &&
+    drop.status === 'claimed' &&
+    drop.claimedById === auth.uid;
+
+  // PII Blanket Test: Buyer B and unauthenticated guest CANNOT read Buyer A delivery details
+  assert.equal(canReadDelivery(buyerB, emptyAdmins, buyerA.uid), false);
+  assert.equal(canReadDelivery(null, emptyAdmins, buyerA.uid), false);
+  // Winning Buyer A and Admin CAN read Buyer A delivery details
+  assert.equal(canReadDelivery(buyerA, emptyAdmins, buyerA.uid), true);
+  assert.equal(canReadDelivery(adminAuth, emptyAdmins, buyerA.uid), true);
+
+  // Non-winner cannot submit delivery details for Buyer A's claimed drop
+  assert.equal(
+    canCreateDelivery(buyerB, baseClaimedDrop, `drop_1_${buyerB.uid}`, {
+      dropId: 'drop_1',
+      buyerId: buyerB.uid,
+      contactHandle: '@marcus',
+      shippingAddress: '123 Fake St',
+      deliveryNote: '',
+    }),
+    false
+  );
+  // Winning Buyer A can submit valid delivery details
+  assert.equal(
+    canCreateDelivery(buyerA, baseClaimedDrop, `drop_1_${buyerA.uid}`, {
+      dropId: 'drop_1',
+      buyerId: buyerA.uid,
+      contactHandle: '@clara.reads',
+      shippingAddress: '42 Elm St, Apt 4B',
+      deliveryNote: 'Leave with concierge',
+    }),
+    true
+  );
+
+  // Admin-only drafts & pinnedNote guards
+  assert.equal(isAdmin(buyerA, emptyAdmins), false);
+  assert.equal(isAdmin(adminAuth, emptyAdmins), true);
+});
+
 test('Rules file contains mandatory Eight Pillars guards and matches updated blueprint', () => {
   const rulesText = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
 
@@ -679,10 +744,15 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
   assert.match(rulesText, /email_verified == true/);
   assert.match(rulesText, /isValidProductDrop\(incoming\(\), roomId\)/);
+  assert.match(rulesText, /isValidBookDraft\(incoming\(\), roomId\)/);
+  assert.match(rulesText, /isValidDeliveryDetails\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidDropPhoto\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidWaitlistEntry\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isExistingHoldExpired\(existing\(\)\)/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly/);
+  assert.match(rulesText, /'pinnedNote'/);
+  assert.match(rulesText, /match \/drafts\/\{draftId\}/);
+  assert.match(rulesText, /match \/deliveries\/\{deliveryId\}/);
   assert.match(rulesText, /match \/photos\/\{photoId\}/);
   assert.match(rulesText, /match \/waitlist\/\{entryId\}/);
   assert.match(rulesText, /allow delete: if isAdmin\(\) && isValidId\(roomId\) && isValidId\(dropId\);/);

@@ -2,6 +2,55 @@ export type UserRole = 'admin' | 'buyer';
 
 export type FeedFilter = 'all' | 'available' | 'claimed';
 
+export type DropGroupId = 'group-12pm' | 'group-10pm';
+
+export interface DropGroupConfig {
+  id: DropGroupId;
+  name: string;
+  shortLabel: string;
+  timeLabel: string;
+  daysLabel: string;
+  scheduleSummary: string;
+}
+
+export const DROP_GROUPS: readonly DropGroupConfig[] = [
+  {
+    id: 'group-12pm',
+    name: '12 PM Group',
+    shortLabel: '12 PM',
+    timeLabel: '12:00 PM',
+    daysLabel: 'Monday · Wednesday · Friday',
+    scheduleSummary: 'Mon, Wed, Fri · 12:00 PM',
+  },
+  {
+    id: 'group-10pm',
+    name: '10 PM Group',
+    shortLabel: '10 PM',
+    timeLabel: '10:00 PM',
+    daysLabel: 'Monday · Wednesday · Friday',
+    scheduleSummary: 'Mon, Wed, Fri · 10:00 PM',
+  },
+] as const;
+
+export function isDropGroupId(value: unknown): value is DropGroupId {
+  return value === 'group-12pm' || value === 'group-10pm';
+}
+
+export function getDropGroupById(id: string | null | undefined): DropGroupConfig | null {
+  if (!isDropGroupId(id)) return null;
+  return DROP_GROUPS.find((g) => g.id === id) ?? null;
+}
+
+export function parseGroupFromSearch(search: string): DropGroupId | null {
+  const params = new URLSearchParams(search);
+  const group = params.get('group');
+  return isDropGroupId(group) ? group : null;
+}
+
+export function buildBuyerInviteUrl(origin: string, groupId: DropGroupId): string {
+  return `${origin}/?group=${groupId}&role=buyer`;
+}
+
 // Blueprint-synchronized enums & constants (verbatim from firebase-blueprint.json)
 export const SUPPORTED_CURRENCIES = [
   'USD',
@@ -24,6 +73,10 @@ export const MAX_FEED_ITEMS = 200;
 export const MAX_TITLE_LENGTH = 80;
 export const MAX_AUTHOR_LENGTH = 80;
 export const MAX_NOTE_LENGTH = 240;
+export const MAX_PINNED_NOTE_LENGTH = 280;
+export const MAX_CONTACT_HANDLE_LENGTH = 80;
+export const MAX_SHIPPING_ADDRESS_LENGTH = 300;
+export const MAX_DELIVERY_NOTE_LENGTH = 200;
 export const MAX_IMAGE_URL_LENGTH = 500;
 export const MAX_PHOTO_DATA_URL_LENGTH = 180_000;
 export const MAX_MESSAGE_LENGTH = 500;
@@ -83,6 +136,33 @@ export interface WaitlistEntryItem {
   createdAt: number;
 }
 
+export interface BookDraftItem {
+  id: string;
+  title: string;
+  author?: string;
+  condition?: BookCondition;
+  price: number;
+  currency: CurrencyCode;
+  note: string;
+  imageUrl?: string;
+  photoId?: string;
+  holdMinutes: HoldMinutes;
+  postedById: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DeliveryDetailsItem {
+  id: string;
+  dropId: string;
+  buyerId: string;
+  contactHandle: string;
+  shippingAddress: string;
+  deliveryNote: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type FeedItem = ChatMessageItem | ProductDropItem | SystemNoticeItem;
 
 export interface RoomState {
@@ -136,6 +216,64 @@ export function validateChatInput(
     };
   }
   return { valid: true, text };
+}
+
+export function validatePinnedNoteInput(
+  rawText: string
+): { valid: true; pinnedNote: string } | { valid: false; error: string } {
+  const pinnedNote = rawText.replace(/\r\n/g, '\n').trim();
+  if (pinnedNote.length > MAX_PINNED_NOTE_LENGTH) {
+    return {
+      valid: false,
+      error: `Pinned note must be ${MAX_PINNED_NOTE_LENGTH} characters or fewer.`,
+    };
+  }
+  return { valid: true, pinnedNote };
+}
+
+export function validateDeliveryDetailsInput(input: {
+  contactHandle: string;
+  shippingAddress?: string;
+  deliveryNote?: string;
+}):
+  | {
+      valid: true;
+      contactHandle: string;
+      shippingAddress: string;
+      deliveryNote: string;
+    }
+  | { valid: false; error: string } {
+  const contactHandle = input.contactHandle.replace(/\s+/g, ' ').trim();
+  if (!contactHandle) {
+    return {
+      valid: false,
+      error: 'Enter a contact handle or phone number so the host can reach you.',
+    };
+  }
+  if (contactHandle.length > MAX_CONTACT_HANDLE_LENGTH) {
+    return {
+      valid: false,
+      error: `Contact handle must be ${MAX_CONTACT_HANDLE_LENGTH} characters or fewer.`,
+    };
+  }
+
+  const shippingAddress = (input.shippingAddress ?? '').replace(/\r\n/g, '\n').trim();
+  if (shippingAddress.length > MAX_SHIPPING_ADDRESS_LENGTH) {
+    return {
+      valid: false,
+      error: `Shipping address must be ${MAX_SHIPPING_ADDRESS_LENGTH} characters or fewer.`,
+    };
+  }
+
+  const deliveryNote = (input.deliveryNote ?? '').replace(/\s+/g, ' ').trim();
+  if (deliveryNote.length > MAX_DELIVERY_NOTE_LENGTH) {
+    return {
+      valid: false,
+      error: `Delivery note must be ${MAX_DELIVERY_NOTE_LENGTH} characters or fewer.`,
+    };
+  }
+
+  return { valid: true, contactHandle, shippingAddress, deliveryNote };
 }
 
 export function validateDropInput(input: {
@@ -716,17 +854,49 @@ export function removeProductDrop(
   };
 }
 
-export function filterFeedItems(items: FeedItem[], filter: FeedFilter): FeedItem[] {
-  if (filter === 'all') {
-    return items;
+export function matchesBookSearch(
+  drop: Pick<ProductDropItem, 'title' | 'author' | 'note' | 'condition'>,
+  rawQuery: string
+): boolean {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return true;
+  const haystack = [
+    drop.title,
+    drop.author ?? '',
+    drop.condition ?? '',
+    drop.note ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  return query.split(/\s+/).every((term) => haystack.includes(term));
+}
+
+export function filterFeedItems(
+  items: FeedItem[],
+  filter: FeedFilter,
+  searchQuery = ''
+): FeedItem[] {
+  const normalizedQuery = searchQuery.trim();
+  const baseItems =
+    filter === 'all'
+      ? items
+      : filter === 'available'
+        ? items.filter(
+            (item): item is ProductDropItem =>
+              item.kind === 'product' && item.status === 'available'
+          )
+        : items.filter(
+            (item): item is ProductDropItem =>
+              item.kind === 'product' && item.status === 'claimed'
+          );
+
+  if (!normalizedQuery) {
+    return baseItems;
   }
-  if (filter === 'available') {
-    return items.filter(
-      (item): item is ProductDropItem => item.kind === 'product' && item.status === 'available'
-    );
-  }
-  return items.filter(
-    (item): item is ProductDropItem => item.kind === 'product' && item.status === 'claimed'
+
+  return baseItems.filter(
+    (item): item is ProductDropItem =>
+      item.kind === 'product' && matchesBookSearch(item, normalizedQuery)
   );
 }
 

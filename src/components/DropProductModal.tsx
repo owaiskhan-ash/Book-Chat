@@ -10,6 +10,7 @@ import {
   SUPPORTED_CURRENCIES,
   validateDropInput,
   type BookCondition,
+  type BookDraftItem,
   type CurrencyCode,
   type HoldMinutes,
   type ProductDropItem,
@@ -20,10 +21,18 @@ import type { BookDropPayload } from '../hooks/useLiveDropRoom';
 interface DropProductModalProps {
   open: boolean;
   editingDrop?: ProductDropItem | null;
+  editingDraft?: BookDraftItem | null;
+  defaultSaveAsDraft?: boolean;
   existingPhotoUrl?: string;
   defaultCurrency: CurrencyCode;
   onClose: () => void;
   onSubmitDrop: (
+    input: BookDropPayload
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onSaveDraft?: (
+    input: BookDropPayload
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onPublishEditedDraft?: (
     input: BookDropPayload
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
@@ -49,12 +58,18 @@ const HOLD_LABELS: Record<HoldMinutes, string> = {
 export function DropProductModal({
   open,
   editingDrop = null,
+  editingDraft = null,
+  defaultSaveAsDraft = false,
   existingPhotoUrl,
   defaultCurrency,
   onClose,
   onSubmitDrop,
+  onSaveDraft,
+  onPublishEditedDraft,
 }: DropProductModalProps) {
-  const isEditing = Boolean(editingDrop);
+  const isEditingDrop = Boolean(editingDrop);
+  const isEditingDraft = Boolean(editingDraft);
+  const editSource = editingDrop ?? editingDraft;
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
@@ -70,7 +85,7 @@ export function DropProductModal({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<'live' | 'draft' | null>(null);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -78,16 +93,16 @@ export function DropProductModal({
   useEffect(() => {
     if (!open) return;
 
-    if (editingDrop) {
-      setTitle(editingDrop.title);
-      setAuthor(editingDrop.author ?? '');
-      setCondition(editingDrop.condition ?? '');
-      setPrice(String(editingDrop.price));
-      setCurrency(editingDrop.currency);
-      setHoldMinutes(editingDrop.holdMinutes ?? 15);
-      setNote(editingDrop.note ?? '');
-      setImageUrl(editingDrop.imageUrl ?? '');
-      setShowUrlInput(Boolean(editingDrop.imageUrl));
+    if (editSource) {
+      setTitle(editSource.title);
+      setAuthor(editSource.author ?? '');
+      setCondition(editSource.condition ?? '');
+      setPrice(String(editSource.price));
+      setCurrency(editSource.currency);
+      setHoldMinutes(editSource.holdMinutes ?? 15);
+      setNote(editSource.note ?? '');
+      setImageUrl(editSource.imageUrl ?? '');
+      setShowUrlInput(Boolean(editSource.imageUrl));
       setUploadedPhotoDataUrl(null);
       setUploadedPhotoSizeKB(null);
       setRemoveExistingPhoto(false);
@@ -121,7 +136,7 @@ export function DropProductModal({
       window.clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, editingDrop, defaultCurrency, onClose, submitting]);
+  }, [open, editSource, defaultCurrency, onClose, submitting]);
 
   if (!open) return null;
 
@@ -157,15 +172,12 @@ export function DropProductModal({
     setUploadedPhotoDataUrl(null);
     setUploadedPhotoSizeKB(null);
     setImageUrl('');
-    if (editingDrop?.photoId) {
+    if (editSource?.photoId) {
       setRemoveExistingPhoto(true);
     }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (submitting || compressing) return;
-
+  const buildValidatedPayload = (): BookDropPayload | null => {
     const check = validateDropInput({
       title,
       author,
@@ -178,24 +190,37 @@ export function DropProductModal({
     });
     if (!check.valid) {
       setError(check.error);
-      return;
+      return null;
     }
 
-    setSubmitting(true);
+    return {
+      title: check.title,
+      author: check.author,
+      condition: check.condition,
+      price: String(check.price),
+      currency: check.currency,
+      note: check.note,
+      imageUrl: uploadedPhotoDataUrl ? '' : check.imageUrl,
+      photoDataUrl: uploadedPhotoDataUrl,
+      removeExistingPhoto,
+      holdMinutes: check.holdMinutes,
+    };
+  };
+
+  const runAction = async (mode: 'live' | 'draft') => {
+    if (submitting || compressing) return;
+    const payload = buildValidatedPayload();
+    if (!payload) return;
+
+    setSubmitting(mode);
     setError(null);
     try {
-      const result = await onSubmitDrop({
-        title: check.title,
-        author: check.author,
-        condition: check.condition,
-        price: String(check.price),
-        currency: check.currency,
-        note: check.note,
-        imageUrl: uploadedPhotoDataUrl ? '' : check.imageUrl,
-        photoDataUrl: uploadedPhotoDataUrl,
-        removeExistingPhoto,
-        holdMinutes: check.holdMinutes,
-      });
+      const result =
+        mode === 'draft' && onSaveDraft
+          ? await onSaveDraft(payload)
+          : isEditingDraft && onPublishEditedDraft
+            ? await onPublishEditedDraft(payload)
+            : await onSubmitDrop(payload);
 
       if (!result.ok) {
         setError(result.error);
@@ -204,8 +229,21 @@ export function DropProductModal({
 
       onClose();
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (isEditingDrop) {
+      void runAction('live');
+      return;
+    }
+    if (isEditingDraft || defaultSaveAsDraft) {
+      void runAction('draft');
+      return;
+    }
+    void runAction('live');
   };
 
   return (
@@ -229,17 +267,25 @@ export function DropProductModal({
               id="drop-modal-title"
               className="font-display text-2xl font-medium tracking-tight text-zinc-900"
             >
-              {isEditing ? 'Edit Book' : 'Post a Live Book'}
+              {isEditingDrop
+                ? 'Edit Book'
+                : isEditingDraft
+                  ? 'Edit Draft Book'
+                  : defaultSaveAsDraft
+                    ? 'Prepare a Draft Book'
+                    : 'Post a Live Book'}
             </h2>
             <p className="mt-1 text-sm text-zinc-500">
-              {isEditing
+              {isEditingDrop
                 ? 'Changes sync immediately across everyone viewing the room.'
-                : 'Appears live in chat. First buyer to click Buy Now claims it.'}
+                : isEditingDraft || defaultSaveAsDraft
+                  ? 'Saved privately in your draft queue until you tap Drop Live.'
+                  : 'Post straight into live chat, or save to your private draft queue.'}
             </p>
           </div>
           <button
             type="button"
-            disabled={submitting}
+            disabled={Boolean(submitting)}
             onClick={onClose}
             aria-label="Close book dialog"
             className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
@@ -507,27 +553,54 @@ export function DropProductModal({
             </p>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-zinc-100 pt-5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-zinc-100 pt-5">
             <button
               type="button"
-              disabled={submitting}
+              disabled={Boolean(submitting)}
               onClick={onClose}
               className="min-h-10 rounded-lg px-4 py-2 text-sm text-zinc-600 transition-colors hover:text-zinc-900 whitespace-nowrap"
             >
               Cancel
             </button>
+
+            {!isEditingDrop && onSaveDraft && (
+              <button
+                type="button"
+                disabled={Boolean(submitting) || compressing}
+                onClick={() => void runAction('draft')}
+                className={`min-h-10 rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
+                  isEditingDraft || defaultSaveAsDraft
+                    ? 'bg-zinc-900 text-white hover:bg-zinc-800'
+                    : 'border border-zinc-300 bg-white text-zinc-800 hover:border-zinc-400 hover:text-zinc-900'
+                }`}
+              >
+                {submitting === 'draft'
+                  ? 'Saving draft...'
+                  : isEditingDraft
+                    ? 'Save Draft'
+                    : 'Save as Draft'}
+              </button>
+            )}
+
             <button
-              type="submit"
-              disabled={submitting || compressing}
-              className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+              type="button"
+              disabled={Boolean(submitting) || compressing}
+              onClick={() => void runAction('live')}
+              className={`min-h-10 rounded-lg px-5 py-2 text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
+                !isEditingDrop && (isEditingDraft || defaultSaveAsDraft)
+                  ? 'border border-zinc-300 bg-white text-zinc-800 hover:border-zinc-400 hover:text-zinc-900'
+                  : 'bg-zinc-900 text-white hover:bg-zinc-800'
+              }`}
             >
-              {submitting
-                ? isEditing
+              {submitting === 'live'
+                ? isEditingDrop
                   ? 'Saving...'
                   : 'Posting...'
-                : isEditing
+                : isEditingDrop
                   ? 'Save Changes'
-                  : 'Post Live Book'}
+                  : isEditingDraft
+                    ? 'Drop Live Now'
+                    : 'Post Live Book'}
             </button>
           </div>
         </form>

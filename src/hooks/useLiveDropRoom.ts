@@ -29,11 +29,12 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
-  LIVE_ROOM_ID,
   OperationType,
 } from '../firebase';
 import {
+  DROP_GROUPS,
   generateClaimCode,
+  getDropGroupById,
   getDropWaitlist,
   isSupportedCurrency,
   isValidBookCondition,
@@ -43,15 +44,27 @@ import {
   MAX_PHOTO_DATA_URL_LENGTH,
   sanitizeDisplayName,
   validateChatInput,
+  validateDeliveryDetailsInput,
   validateDropInput,
+  validatePinnedNoteInput,
   type BookCondition,
+  type BookDraftItem,
   type ChatMessageItem,
   type CurrencyCode,
+  type DeliveryDetailsItem,
+  type DropGroupId,
   type HoldMinutes,
   type ProductDropItem,
   type UserRole,
   type WaitlistEntryItem,
 } from '../shared/dropEngine';
+import type { GroupSummaryStats } from '../components/GroupsHome';
+import {
+  loadSoundPreference,
+  playDropChime,
+  saveSoundPreference,
+  unlockDropAudio,
+} from '../utils/dropSound';
 
 export interface FeedbackBanner {
   id: string;
@@ -73,6 +86,11 @@ export interface BookDropPayload {
 }
 
 const CURRENCY_STORAGE_KEY = 'aire_preferred_currency';
+
+const EMPTY_GROUP_STATS: Record<DropGroupId, GroupSummaryStats> = {
+  'group-12pm': { active: false, availableCount: 0, totalCount: 0 },
+  'group-10pm': { active: false, availableCount: 0, totalCount: 0 },
+};
 
 function loadPreferredCurrency(): CurrencyCode {
   try {
@@ -121,7 +139,7 @@ function createDocId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
-export function useLiveDropRoom() {
+export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const isBuyerInvite = isBuyerInviteUrl();
 
   const [authReady, setAuthReady] = useState(false);
@@ -138,10 +156,20 @@ export function useLiveDropRoom() {
   const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>(() =>
     loadPreferredCurrency()
   );
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
+    loadSoundPreference()
+  );
+
+  const [groupStats, setGroupStats] =
+    useState<Record<DropGroupId, GroupSummaryStats>>(EMPTY_GROUP_STATS);
+  const [statsLoading, setStatsLoading] = useState(true);
 
   const [roomActive, setRoomActive] = useState(false);
   const [roomChecked, setRoomChecked] = useState(false);
+  const [pinnedNote, setPinnedNote] = useState('');
   const [drops, setDrops] = useState<ProductDropItem[]>([]);
+  const [drafts, setDrafts] = useState<BookDraftItem[]>([]);
+  const [deliveries, setDeliveries] = useState<DeliveryDetailsItem[]>([]);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistEntryItem[]>([]);
   const [photoCache, setPhotoCache] = useState<Record<string, string>>({});
@@ -153,10 +181,17 @@ export function useLiveDropRoom() {
   const [removingDropId, setRemovingDropId] = useState<string | null>(null);
   const [waitlistBusyDropId, setWaitlistBusyDropId] = useState<string | null>(null);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
+  const [publishingDraftId, setPublishingDraftId] = useState<string | null>(null);
+  const [savingDeliveryDropId, setSavingDeliveryDropId] = useState<string | null>(null);
+  const [savingPinnedNote, setSavingPinnedNote] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const feedbackTimerRef = useRef<number | null>(null);
-  const fetchedPhotoIdsRef = useRef<Set<string>>(new Set());
+  const fetchedPhotoKeysRef = useRef<Set<string>>(new Set());
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const currentUidRef = useRef<string | null>(null);
+  const seenDropIdsRef = useRef<Set<string>>(new Set());
+  const hasInitialDropSnapshotRef = useRef<boolean>(false);
 
   if (fatalError) {
     throw fatalError;
@@ -174,6 +209,44 @@ export function useLiveDropRoom() {
     },
     []
   );
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    currentUidRef.current = user?.uid ?? null;
+  }, [user?.uid]);
+
+  useEffect(() => {
+    const handleUnlock = () => {
+      unlockDropAudio();
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+    window.addEventListener('pointerdown', handleUnlock, { passive: true });
+    window.addEventListener('keydown', handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  const toggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      soundEnabledRef.current = next;
+      saveSoundPreference(next);
+      if (next) {
+        unlockDropAudio();
+        playDropChime();
+        showFeedback('Drop sound alerts on.', 'neutral');
+      } else {
+        showFeedback('Drop sound alerts muted.', 'neutral');
+      }
+      return next;
+    });
+  }, [showFeedback]);
 
   useEffect(() => {
     return () => {
@@ -251,44 +324,157 @@ export function useLiveDropRoom() {
     return unsubscribe;
   }, [isBuyerInvite]);
 
-  // Verify or initialize parent /rooms/live document (works for guests & signed-in users)
+  // Load summary counts for both scheduled groups when viewing Groups Home
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || activeGroupId !== null) return;
     const uid = user?.uid ?? null;
+    let cancelled = false;
+    setStatsLoading(true);
+
+    const loadSummaries = async () => {
+      const nextStats: Record<DropGroupId, GroupSummaryStats> = {
+        'group-12pm': { active: false, availableCount: 0, totalCount: 0 },
+        'group-10pm': { active: false, availableCount: 0, totalCount: 0 },
+      };
+
+      await Promise.all(
+        DROP_GROUPS.map(async (group) => {
+          const roomRef = doc(db, 'rooms', group.id);
+          try {
+            const roomSnap = await getDoc(roomRef);
+            if (cancelled) return;
+
+            let isActive = false;
+            if (roomSnap.exists()) {
+              isActive = Boolean(roomSnap.data().isActive);
+            } else if (uid && isRoomAdmin) {
+              await setDoc(roomRef, {
+                title: group.name,
+                isActive: true,
+                ownerId: uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              isActive = true;
+            }
+
+            if (!isActive) {
+              nextStats[group.id] = { active: false, availableCount: 0, totalCount: 0 };
+              return;
+            }
+
+            const dropsSnap = await getDocs(
+              query(
+                collection(db, 'rooms', group.id, 'drops'),
+                where('roomId', '==', group.id),
+                limit(100)
+              )
+            );
+            if (cancelled) return;
+
+            let availableCount = 0;
+            for (const d of dropsSnap.docs) {
+              if (d.data().status === 'available') {
+                availableCount += 1;
+              }
+            }
+            nextStats[group.id] = {
+              active: true,
+              availableCount,
+              totalCount: dropsSnap.docs.length,
+            };
+          } catch {
+            // Keep default inactive/empty summary if a room check fails transiently
+          }
+        })
+      );
+
+      if (!cancelled) {
+        setGroupStats(nextStats);
+        setStatsLoading(false);
+      }
+    };
+
+    void loadSummaries();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGroupId, authReady, isRoomAdmin, user?.uid]);
+
+  // Live sync + initialization for parent /rooms/{activeGroupId} document (tracks isActive and pinnedNote)
+  useEffect(() => {
+    if (!authReady || !activeGroupId) {
+      setRoomActive(false);
+      setRoomChecked(false);
+      setPinnedNote('');
+      setDrops([]);
+      setDrafts([]);
+      setDeliveries([]);
+      setMessages([]);
+      setWaitlist([]);
+      setDropsLoaded(false);
+      setMessagesLoaded(false);
+      return;
+    }
+
+    const uid = user?.uid ?? null;
+    const groupConfig = getDropGroupById(activeGroupId);
+
+    setRoomActive(false);
+    setRoomChecked(false);
+    setPinnedNote('');
+    setDrops([]);
+    setDrafts([]);
+    setDeliveries([]);
+    setMessages([]);
+    setWaitlist([]);
+    setDropsLoaded(false);
+    setMessagesLoaded(false);
 
     let cancelled = false;
-    const roomPath = `rooms/${LIVE_ROOM_ID}`;
-    const roomRef = doc(db, 'rooms', LIVE_ROOM_ID);
+    let initRequested = false;
+    const roomPath = `rooms/${activeGroupId}`;
+    const roomRef = doc(db, 'rooms', activeGroupId);
 
-    const ensureRoom = async () => {
-      try {
-        const snap = await getDoc(roomRef);
+    const unsubscribeRoom = onSnapshot(
+      roomRef,
+      (snap) => {
         if (cancelled) return;
-
         if (snap.exists()) {
           const data = snap.data();
           setRoomActive(Boolean(data.isActive));
+          setPinnedNote(
+            typeof data.pinnedNote === 'string' ? data.pinnedNote : ''
+          );
           setRoomChecked(true);
           return;
         }
 
-        if (uid && isRoomAdmin) {
-          await setDoc(roomRef, {
-            title: 'Aire Live Drop',
+        if (uid && isRoomAdmin && !initRequested) {
+          initRequested = true;
+          void setDoc(roomRef, {
+            title: groupConfig?.name ?? 'Aire Live Drop',
             isActive: true,
+            pinnedNote: '',
             ownerId: uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
+          }).catch((error) => {
+            if (!cancelled) {
+              try {
+                handleFirestoreError(error, OperationType.CREATE, roomPath);
+              } catch (wrapped) {
+                setFatalError(wrapped as Error);
+              }
+            }
           });
-          if (!cancelled) {
-            setRoomActive(true);
-            setRoomChecked(true);
-          }
-        } else {
+        } else if (!initRequested) {
           setRoomActive(false);
+          setPinnedNote('');
           setRoomChecked(true);
         }
-      } catch (error) {
+      },
+      (error) => {
         if (!cancelled) {
           try {
             handleFirestoreError(error, OperationType.GET, roomPath);
@@ -297,39 +483,42 @@ export function useLiveDropRoom() {
           }
         }
       }
-    };
+    );
 
-    ensureRoom();
     return () => {
       cancelled = true;
+      unsubscribeRoom();
     };
-  }, [authReady, isRoomAdmin, user?.uid]);
+  }, [activeGroupId, authReady, isRoomAdmin, user?.uid]);
 
-  // Bounded live listeners for drops, messages, and waitlist (open for guest browsing too)
+  // Bounded live listeners for the active group's drops, messages, and waitlist
   useEffect(() => {
-    if (!authReady || !roomActive) return;
+    if (!authReady || !activeGroupId || !roomActive) return;
 
-    const dropsPath = `rooms/${LIVE_ROOM_ID}/drops`;
-    const messagesPath = `rooms/${LIVE_ROOM_ID}/messages`;
-    const waitlistPath = `rooms/${LIVE_ROOM_ID}/waitlist`;
+    const dropsPath = `rooms/${activeGroupId}/drops`;
+    const messagesPath = `rooms/${activeGroupId}/messages`;
+    const waitlistPath = `rooms/${activeGroupId}/waitlist`;
 
     const dropsQuery = query(
-      collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
-      where('roomId', '==', LIVE_ROOM_ID),
+      collection(db, 'rooms', activeGroupId, 'drops'),
+      where('roomId', '==', activeGroupId),
       limit(100)
     );
 
     const messagesQuery = query(
-      collection(db, 'rooms', LIVE_ROOM_ID, 'messages'),
-      where('roomId', '==', LIVE_ROOM_ID),
+      collection(db, 'rooms', activeGroupId, 'messages'),
+      where('roomId', '==', activeGroupId),
       limit(100)
     );
 
     const waitlistQuery = query(
-      collection(db, 'rooms', LIVE_ROOM_ID, 'waitlist'),
-      where('roomId', '==', LIVE_ROOM_ID),
+      collection(db, 'rooms', activeGroupId, 'waitlist'),
+      where('roomId', '==', activeGroupId),
       limit(200)
     );
+
+    seenDropIdsRef.current.clear();
+    hasInitialDropSnapshotRef.current = false;
 
     const unsubDrops = onSnapshot(
       dropsQuery,
@@ -394,6 +583,33 @@ export function useLiveDropRoom() {
                 : undefined,
           };
         });
+
+        if (!hasInitialDropSnapshotRef.current) {
+          for (const dropItem of parsed) {
+            seenDropIdsRef.current.add(dropItem.id);
+          }
+          hasInitialDropSnapshotRef.current = true;
+        } else {
+          const newlyAvailable = parsed.filter(
+            (dropItem) =>
+              dropItem.status === 'available' &&
+              !seenDropIdsRef.current.has(dropItem.id)
+          );
+          for (const dropItem of parsed) {
+            seenDropIdsRef.current.add(dropItem.id);
+          }
+
+          if (newlyAvailable.length > 0) {
+            if (soundEnabledRef.current) {
+              playDropChime();
+            }
+            const latestNew = newlyAvailable[0];
+            if (latestNew.postedById !== currentUidRef.current) {
+              showFeedback(`New drop: "${latestNew.title}"`, 'neutral');
+            }
+          }
+        }
+
         setDrops(parsed);
         setDropsLoaded(true);
       },
@@ -463,27 +679,157 @@ export function useLiveDropRoom() {
       unsubDrops();
       unsubMessages();
       unsubWaitlist();
+      seenDropIdsRef.current.clear();
+      hasInitialDropSnapshotRef.current = false;
     };
-  }, [authReady, roomActive]);
+  }, [activeGroupId, authReady, roomActive, showFeedback]);
 
-  // On-demand single-read fetch for uploaded book photos (cached in memory; no per-item listeners)
+  // Admin-only live listener for private pre-drop book drafts
   useEffect(() => {
-    if (!roomActive) return;
-    const missingPhotoIds = drops
-      .map((d) => d.photoId)
-      .filter(
-        (id): id is string =>
-          typeof id === 'string' &&
-          id.length > 0 &&
-          !fetchedPhotoIdsRef.current.has(id)
-      );
+    if (!authReady || !activeGroupId || !roomActive || !isRoomAdmin || !user) {
+      setDrafts([]);
+      return;
+    }
+
+    const draftsPath = `rooms/${activeGroupId}/drafts`;
+    const draftsQuery = query(
+      collection(db, 'rooms', activeGroupId, 'drafts'),
+      where('roomId', '==', activeGroupId),
+      limit(100)
+    );
+
+    const unsubDrafts = onSnapshot(
+      draftsQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const parsed: BookDraftItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const currency: CurrencyCode = isSupportedCurrency(data.currency)
+            ? data.currency
+            : 'USD';
+          const condition: BookCondition | undefined =
+            isValidBookCondition(data.condition) && data.condition.length > 0
+              ? data.condition
+              : undefined;
+          const holdMinutes: HoldMinutes = isValidHoldMinutes(data.holdMinutes)
+            ? data.holdMinutes
+            : 15;
+
+          return {
+            id: d.id,
+            title: String(data.title ?? ''),
+            author:
+              typeof data.author === 'string' && data.author.trim().length > 0
+                ? data.author.trim()
+                : undefined,
+            condition,
+            price: Number(data.price ?? 0),
+            currency,
+            note: String(data.note ?? ''),
+            imageUrl:
+              typeof data.imageUrl === 'string' && data.imageUrl.length > 0
+                ? data.imageUrl
+                : undefined,
+            photoId:
+              typeof data.photoId === 'string' && data.photoId.length > 0
+                ? data.photoId
+                : undefined,
+            holdMinutes,
+            postedById: String(data.postedById ?? ''),
+            createdAt: toMillis(data.createdAt, now),
+            updatedAt: toMillis(data.updatedAt, now),
+          };
+        });
+        parsed.sort((a, b) => a.createdAt - b.createdAt);
+        setDrafts(parsed);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, draftsPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    return () => {
+      unsubDrafts();
+    };
+  }, [activeGroupId, authReady, isRoomAdmin, roomActive, user]);
+
+  // Strictly scoped PII listener for private buyer delivery details (admin sees room deliveries; buyer sees only their own)
+  useEffect(() => {
+    if (!authReady || !activeGroupId || !roomActive || !user || !user.emailVerified) {
+      setDeliveries([]);
+      return;
+    }
+
+    const deliveriesPath = `rooms/${activeGroupId}/deliveries`;
+    const deliveriesQuery = isRoomAdmin
+      ? query(
+          collection(db, 'rooms', activeGroupId, 'deliveries'),
+          where('roomId', '==', activeGroupId),
+          limit(100)
+        )
+      : query(
+          collection(db, 'rooms', activeGroupId, 'deliveries'),
+          where('roomId', '==', activeGroupId),
+          where('buyerId', '==', user.uid),
+          limit(100)
+        );
+
+    const unsubDeliveries = onSnapshot(
+      deliveriesQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const parsed: DeliveryDetailsItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            dropId: String(data.dropId ?? ''),
+            buyerId: String(data.buyerId ?? ''),
+            contactHandle: String(data.contactHandle ?? ''),
+            shippingAddress: String(data.shippingAddress ?? ''),
+            deliveryNote: String(data.deliveryNote ?? ''),
+            createdAt: toMillis(data.createdAt, now),
+            updatedAt: toMillis(data.updatedAt, now),
+          };
+        });
+        setDeliveries(parsed);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, deliveriesPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
+    return () => {
+      unsubDeliveries();
+    };
+  }, [activeGroupId, authReady, isRoomAdmin, roomActive, user]);
+
+  // On-demand single-read fetch for uploaded book photos in the active group (drops + admin drafts)
+  useEffect(() => {
+    if (!roomActive || !activeGroupId) return;
+    const allPhotoIds = [
+      ...drops.map((d) => d.photoId),
+      ...drafts.map((d) => d.photoId),
+    ];
+    const missingPhotoIds = allPhotoIds.filter((id): id is string => {
+      if (typeof id !== 'string' || id.length === 0) return false;
+      return !fetchedPhotoKeysRef.current.has(`${activeGroupId}:${id}`);
+    });
 
     if (missingPhotoIds.length === 0) return;
 
     let cancelled = false;
     for (const photoId of missingPhotoIds) {
-      fetchedPhotoIdsRef.current.add(photoId);
-      getDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId))
+      const cacheKey = `${activeGroupId}:${photoId}`;
+      fetchedPhotoKeysRef.current.add(cacheKey);
+      getDoc(doc(db, 'rooms', activeGroupId, 'photos', photoId))
         .then((snap) => {
           if (cancelled || !snap.exists()) return;
           const dataUrl = snap.data().dataUrl;
@@ -494,14 +840,14 @@ export function useLiveDropRoom() {
           }
         })
         .catch(() => {
-          fetchedPhotoIdsRef.current.delete(photoId);
+          fetchedPhotoKeysRef.current.delete(cacheKey);
         });
     }
 
     return () => {
       cancelled = true;
     };
-  }, [drops, roomActive]);
+  }, [activeGroupId, drops, drafts, roomActive]);
 
   const items = useMemo(
     () => mergeLiveFeed(drops, messages),
@@ -561,12 +907,15 @@ export function useLiveDropRoom() {
 
   const sendChat = useCallback(
     async (text: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId) {
+        return { ok: false, error: 'Select a drop group first.' };
+      }
       if (!user) {
         openSignInModal('Sign in with Google to send messages in chat.');
         return { ok: false, error: 'Sign in with Google to chat.' };
       }
       if (!roomActive) {
-        return { ok: false, error: 'The live room is not open yet.' };
+        return { ok: false, error: 'This group room is not open yet.' };
       }
 
       const check = validateChatInput(text);
@@ -575,7 +924,7 @@ export function useLiveDropRoom() {
       }
 
       const messageId = createDocId('msg');
-      const messagePath = `rooms/${LIVE_ROOM_ID}/messages/${messageId}`;
+      const messagePath = `rooms/${activeGroupId}/messages/${messageId}`;
       const effectiveRole: UserRole =
         isRoomAdmin && activeRole === 'admin' ? 'admin' : 'buyer';
       const authorName = sanitizeDisplayName(
@@ -584,8 +933,8 @@ export function useLiveDropRoom() {
       );
 
       try {
-        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'messages', messageId), {
-          roomId: LIVE_ROOM_ID,
+        await setDoc(doc(db, 'rooms', activeGroupId, 'messages', messageId), {
+          roomId: activeGroupId,
           authorName,
           authorRole: effectiveRole,
           authorId: user.uid,
@@ -602,16 +951,25 @@ export function useLiveDropRoom() {
         return { ok: false, error: 'Could not send message.' };
       }
     },
-    [activeRole, adminName, buyerName, isRoomAdmin, openSignInModal, roomActive, user]
+    [
+      activeGroupId,
+      activeRole,
+      adminName,
+      buyerName,
+      isRoomAdmin,
+      openSignInModal,
+      roomActive,
+      user,
+    ]
   );
 
   const deleteMessage = useCallback(
     async (messageId: string) => {
-      if (!user) return;
-      const messagePath = `rooms/${LIVE_ROOM_ID}/messages/${messageId}`;
+      if (!user || !activeGroupId) return;
+      const messagePath = `rooms/${activeGroupId}/messages/${messageId}`;
       setDeletingMessageId(messageId);
       try {
-        await deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'messages', messageId));
+        await deleteDoc(doc(db, 'rooms', activeGroupId, 'messages', messageId));
         showFeedback('Message removed.', 'neutral');
       } catch (error) {
         try {
@@ -623,11 +981,11 @@ export function useLiveDropRoom() {
         setDeletingMessageId((curr) => (curr === messageId ? null : curr));
       }
     },
-    [showFeedback, user]
+    [activeGroupId, showFeedback, user]
   );
 
   const uploadPhotoDoc = useCallback(
-    async (dataUrl: string): Promise<string> => {
+    async (roomId: DropGroupId, dataUrl: string): Promise<string> => {
       if (!user || !isRoomAdmin) {
         throw new Error('Only the room admin can upload photos.');
       }
@@ -639,15 +997,15 @@ export function useLiveDropRoom() {
       }
 
       const photoId = createDocId('photo');
-      const photoPath = `rooms/${LIVE_ROOM_ID}/photos/${photoId}`;
+      const photoPath = `rooms/${roomId}/photos/${photoId}`;
       try {
-        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId), {
-          roomId: LIVE_ROOM_ID,
+        await setDoc(doc(db, 'rooms', roomId, 'photos', photoId), {
+          roomId,
           uploadedById: user.uid,
           dataUrl,
           createdAt: serverTimestamp(),
         });
-        fetchedPhotoIdsRef.current.add(photoId);
+        fetchedPhotoKeysRef.current.add(`${roomId}:${photoId}`);
         setPhotoCache((prev) => ({ ...prev, [photoId]: dataUrl }));
         return photoId;
       } catch (error) {
@@ -661,11 +1019,14 @@ export function useLiveDropRoom() {
     async (
       input: BookDropPayload
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId) {
+        return { ok: false, error: 'Select a drop group first.' };
+      }
       if (!user || !isRoomAdmin) {
         return { ok: false, error: 'Only the room admin can post live books.' };
       }
       if (!roomActive) {
-        return { ok: false, error: 'The live room is still initializing.' };
+        return { ok: false, error: 'The group room is still initializing.' };
       }
 
       const check = validateDropInput({
@@ -688,7 +1049,7 @@ export function useLiveDropRoom() {
       let photoId = '';
       if (input.photoDataUrl) {
         try {
-          photoId = await uploadPhotoDoc(input.photoDataUrl);
+          photoId = await uploadPhotoDoc(activeGroupId, input.photoDataUrl);
         } catch (err) {
           return {
             ok: false,
@@ -698,12 +1059,12 @@ export function useLiveDropRoom() {
       }
 
       const dropId = createDocId('drop');
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
       const postedBy = sanitizeDisplayName(adminName, 'Host');
 
       try {
-        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
-          roomId: LIVE_ROOM_ID,
+        await setDoc(doc(db, 'rooms', activeGroupId, 'drops', dropId), {
+          roomId: activeGroupId,
           title: check.title,
           author: check.author,
           condition: check.condition,
@@ -734,7 +1095,7 @@ export function useLiveDropRoom() {
         return { ok: false, error: 'Could not post book.' };
       }
     },
-    [adminName, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, adminName, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
   );
 
   const editProduct = useCallback(
@@ -742,7 +1103,7 @@ export function useLiveDropRoom() {
       drop: ProductDropItem,
       input: BookDropPayload
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!user || !isRoomAdmin) {
+      if (!activeGroupId || !user || !isRoomAdmin) {
         return { ok: false, error: 'Only the room admin can edit listings.' };
       }
 
@@ -769,7 +1130,7 @@ export function useLiveDropRoom() {
 
       if (input.photoDataUrl) {
         try {
-          const uploadedId = await uploadPhotoDoc(input.photoDataUrl);
+          const uploadedId = await uploadPhotoDoc(activeGroupId, input.photoDataUrl);
           if (drop.photoId) {
             oldPhotoToDelete = drop.photoId;
           }
@@ -788,9 +1149,9 @@ export function useLiveDropRoom() {
         nextPhotoId = '';
       }
 
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
       try {
-        await updateDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id), {
+        await updateDoc(doc(db, 'rooms', activeGroupId, 'drops', drop.id), {
           title: check.title,
           author: check.author,
           condition: check.condition,
@@ -804,9 +1165,9 @@ export function useLiveDropRoom() {
         });
 
         if (oldPhotoToDelete) {
-          deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', oldPhotoToDelete)).catch(
-            () => undefined
-          );
+          deleteDoc(
+            doc(db, 'rooms', activeGroupId, 'photos', oldPhotoToDelete)
+          ).catch(() => undefined);
         }
 
         showFeedback(`Updated "${check.title}".`, 'neutral');
@@ -820,7 +1181,350 @@ export function useLiveDropRoom() {
         return { ok: false, error: 'Could not save changes.' };
       }
     },
-    [isRoomAdmin, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, user]
+  );
+
+  const savePinnedNote = useCallback(
+    async (rawNote: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user || !isRoomAdmin) {
+        return { ok: false, error: 'Only the room admin can update pinned rules.' };
+      }
+      const check = validatePinnedNoteInput(rawNote);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      const roomPath = `rooms/${activeGroupId}`;
+      setSavingPinnedNote(true);
+      try {
+        await updateDoc(doc(db, 'rooms', activeGroupId), {
+          pinnedNote: check.pinnedNote,
+          updatedAt: serverTimestamp(),
+        });
+        showFeedback(
+          check.pinnedNote ? 'Pinned room rules updated.' : 'Pinned note cleared.',
+          'neutral'
+        );
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, roomPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not update pinned note.' };
+      } finally {
+        setSavingPinnedNote(false);
+      }
+    },
+    [activeGroupId, isRoomAdmin, showFeedback, user]
+  );
+
+  const saveDraft = useCallback(
+    async (
+      input: BookDropPayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user || !isRoomAdmin) {
+        return { ok: false, error: 'Only the room admin can save drafts.' };
+      }
+      if (!roomActive) {
+        return { ok: false, error: 'The group room is still initializing.' };
+      }
+
+      const check = validateDropInput({
+        title: input.title,
+        author: input.author,
+        condition: input.condition,
+        price: input.price,
+        currency: input.currency,
+        note: input.note,
+        imageUrl: input.imageUrl,
+        holdMinutes: input.holdMinutes,
+      });
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      setPreferredCurrency(check.currency);
+      savePreferredCurrency(check.currency);
+
+      let photoId = '';
+      if (input.photoDataUrl) {
+        try {
+          photoId = await uploadPhotoDoc(activeGroupId, input.photoDataUrl);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload photo.',
+          };
+        }
+      }
+
+      const draftId = createDocId('draft');
+      const draftPath = `rooms/${activeGroupId}/drafts/${draftId}`;
+      try {
+        await setDoc(doc(db, 'rooms', activeGroupId, 'drafts', draftId), {
+          roomId: activeGroupId,
+          title: check.title,
+          author: check.author,
+          condition: check.condition,
+          price: check.price,
+          currency: check.currency,
+          note: check.note,
+          imageUrl: photoId ? '' : check.imageUrl,
+          photoId,
+          holdMinutes: check.holdMinutes,
+          postedById: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        showFeedback(`Saved "${check.title}" to your private draft queue.`, 'neutral');
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, draftPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not save draft.' };
+      }
+    },
+    [activeGroupId, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
+  );
+
+  const updateDraft = useCallback(
+    async (
+      draft: BookDraftItem,
+      input: BookDropPayload
+    ): Promise<{ ok: true; draft: BookDraftItem } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user || !isRoomAdmin) {
+        return { ok: false, error: 'Only the room admin can edit drafts.' };
+      }
+
+      const check = validateDropInput({
+        title: input.title,
+        author: input.author,
+        condition: input.condition,
+        price: input.price,
+        currency: input.currency,
+        note: input.note,
+        imageUrl: input.imageUrl,
+        holdMinutes: input.holdMinutes,
+      });
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      setPreferredCurrency(check.currency);
+      savePreferredCurrency(check.currency);
+
+      let nextPhotoId = draft.photoId ?? '';
+      let nextImageUrl = check.imageUrl;
+      let oldPhotoToDelete: string | null = null;
+
+      if (input.photoDataUrl) {
+        try {
+          const uploadedId = await uploadPhotoDoc(activeGroupId, input.photoDataUrl);
+          if (draft.photoId) {
+            oldPhotoToDelete = draft.photoId;
+          }
+          nextPhotoId = uploadedId;
+          nextImageUrl = '';
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload photo.',
+          };
+        }
+      } else if (input.removeExistingPhoto || (check.imageUrl && draft.photoId)) {
+        if (draft.photoId) {
+          oldPhotoToDelete = draft.photoId;
+        }
+        nextPhotoId = '';
+      }
+
+      const draftPath = `rooms/${activeGroupId}/drafts/${draft.id}`;
+      try {
+        await updateDoc(doc(db, 'rooms', activeGroupId, 'drafts', draft.id), {
+          title: check.title,
+          author: check.author,
+          condition: check.condition,
+          price: check.price,
+          currency: check.currency,
+          note: check.note,
+          imageUrl: nextImageUrl,
+          photoId: nextPhotoId,
+          holdMinutes: check.holdMinutes,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (oldPhotoToDelete) {
+          deleteDoc(
+            doc(db, 'rooms', activeGroupId, 'photos', oldPhotoToDelete)
+          ).catch(() => undefined);
+        }
+
+        const updatedDraft: BookDraftItem = {
+          ...draft,
+          title: check.title,
+          author: check.author || undefined,
+          condition: check.condition || undefined,
+          price: check.price,
+          currency: check.currency,
+          note: check.note,
+          imageUrl: nextImageUrl || undefined,
+          photoId: nextPhotoId || undefined,
+          holdMinutes: check.holdMinutes,
+          updatedAt: Date.now(),
+        };
+
+        showFeedback(`Updated draft "${check.title}".`, 'neutral');
+        return { ok: true, draft: updatedDraft };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, draftPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not update draft.' };
+      }
+    },
+    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, user]
+  );
+
+  const deleteDraft = useCallback(
+    async (draft: BookDraftItem) => {
+      if (!activeGroupId || !user || !isRoomAdmin) return;
+      const draftPath = `rooms/${activeGroupId}/drafts/${draft.id}`;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'rooms', activeGroupId, 'drafts', draft.id));
+        if (draft.photoId) {
+          batch.delete(doc(db, 'rooms', activeGroupId, 'photos', draft.photoId));
+        }
+        await batch.commit();
+        showFeedback(`Deleted draft "${draft.title}".`, 'neutral');
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, draftPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    },
+    [activeGroupId, isRoomAdmin, showFeedback, user]
+  );
+
+  const publishDraft = useCallback(
+    async (draft: BookDraftItem): Promise<boolean> => {
+      if (!activeGroupId || !user || !isRoomAdmin || !roomActive) return false;
+      const dropId = createDocId('drop');
+      const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
+      const postedBy = sanitizeDisplayName(adminName, 'Host');
+
+      setPublishingDraftId(draft.id);
+      try {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'rooms', activeGroupId, 'drops', dropId), {
+          roomId: activeGroupId,
+          title: draft.title,
+          author: draft.author ?? '',
+          condition: draft.condition ?? '',
+          price: draft.price,
+          currency: draft.currency,
+          note: draft.note ?? '',
+          imageUrl: draft.photoId ? '' : (draft.imageUrl ?? ''),
+          photoId: draft.photoId ?? '',
+          holdMinutes: draft.holdMinutes ?? 15,
+          claimConfirmed: false,
+          postedBy,
+          postedById: user.uid,
+          status: 'available',
+          claimedBy: '',
+          claimedById: '',
+          claimCode: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.delete(doc(db, 'rooms', activeGroupId, 'drafts', draft.id));
+        await batch.commit();
+        showFeedback(`Dropped "${draft.title}" live into chat.`, 'success');
+        return true;
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return false;
+      } finally {
+        setPublishingDraftId((curr) => (curr === draft.id ? null : curr));
+      }
+    },
+    [activeGroupId, adminName, isRoomAdmin, roomActive, showFeedback, user]
+  );
+
+  const saveDeliveryDetails = useCallback(
+    async (
+      drop: ProductDropItem,
+      input: { contactHandle: string; shippingAddress: string; deliveryNote: string }
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user) {
+        return { ok: false, error: 'Sign in with Google to share delivery details.' };
+      }
+      if (drop.status !== 'claimed' || drop.claimedById !== user.uid) {
+        return { ok: false, error: 'Only the winning buyer can share delivery details.' };
+      }
+
+      const check = validateDeliveryDetailsInput(input);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      const deliveryId = `${drop.id}_${user.uid}`;
+      const deliveryPath = `rooms/${activeGroupId}/deliveries/${deliveryId}`;
+      const deliveryRef = doc(db, 'rooms', activeGroupId, 'deliveries', deliveryId);
+      const existingDelivery = deliveries.find((d) => d.id === deliveryId);
+
+      setSavingDeliveryDropId(drop.id);
+      try {
+        if (existingDelivery) {
+          await updateDoc(deliveryRef, {
+            contactHandle: check.contactHandle,
+            shippingAddress: check.shippingAddress,
+            deliveryNote: check.deliveryNote,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(deliveryRef, {
+            roomId: activeGroupId,
+            dropId: drop.id,
+            buyerId: user.uid,
+            contactHandle: check.contactHandle,
+            shippingAddress: check.shippingAddress,
+            deliveryNote: check.deliveryNote,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        showFeedback('Delivery details shared privately with the host.', 'success');
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            existingDelivery ? OperationType.UPDATE : OperationType.CREATE,
+            deliveryPath
+          );
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not save delivery details.' };
+      } finally {
+        setSavingDeliveryDropId((curr) => (curr === drop.id ? null : curr));
+      }
+    },
+    [activeGroupId, deliveries, showFeedback, user]
   );
 
   const claimProduct = useCallback(
@@ -828,6 +1532,7 @@ export function useLiveDropRoom() {
       drop: ProductDropItem,
       explicitBuyerName?: string
     ): Promise<boolean> => {
+      if (!activeGroupId) return false;
       if (!user) {
         openSignInModal(`Sign in with Google to claim "${drop.title}".`);
         return false;
@@ -847,12 +1552,12 @@ export function useLiveDropRoom() {
       }
 
       setClaimingDropId(drop.id);
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
-      const dropRef = doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id);
+      const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
+      const dropRef = doc(db, 'rooms', activeGroupId, 'drops', drop.id);
       const myWaitlistRef = doc(
         db,
         'rooms',
-        LIVE_ROOM_ID,
+        activeGroupId,
         'waitlist',
         `${drop.id}_${user.uid}`
       );
@@ -934,25 +1639,28 @@ export function useLiveDropRoom() {
         setClaimingDropId((current) => (current === drop.id ? null : current));
       }
     },
-    [buyerName, openSignInModal, showFeedback, user]
+    [activeGroupId, buyerName, openSignInModal, showFeedback, user]
   );
 
   const confirmSale = useCallback(
     async (drop: ProductDropItem) => {
-      if (!user || !isRoomAdmin) return;
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      if (!activeGroupId || !user || !isRoomAdmin) return;
+      const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
       try {
         const dropWaitlist = getDropWaitlist(waitlist, drop.id);
         const batch = writeBatch(db);
-        batch.update(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id), {
+        batch.update(doc(db, 'rooms', activeGroupId, 'drops', drop.id), {
           claimConfirmed: true,
           updatedAt: serverTimestamp(),
         });
         for (const entry of dropWaitlist) {
-          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entry.id));
+          batch.delete(doc(db, 'rooms', activeGroupId, 'waitlist', entry.id));
         }
         await batch.commit();
-        showFeedback(`Confirmed sale of "${drop.title}" to ${drop.claimedBy}.`, 'success');
+        showFeedback(
+          `Confirmed sale of "${drop.title}" to ${drop.claimedBy}.`,
+          'success'
+        );
       } catch (error) {
         try {
           handleFirestoreError(error, OperationType.UPDATE, dropPath);
@@ -961,11 +1669,12 @@ export function useLiveDropRoom() {
         }
       }
     },
-    [isRoomAdmin, showFeedback, user, waitlist]
+    [activeGroupId, isRoomAdmin, showFeedback, user, waitlist]
   );
 
   const joinWaitlist = useCallback(
     async (drop: ProductDropItem, explicitBuyerName?: string): Promise<boolean> => {
+      if (!activeGroupId) return false;
       if (!user) {
         openSignInModal(`Sign in with Google to join the waitlist for "${drop.title}".`);
         return false;
@@ -984,11 +1693,11 @@ export function useLiveDropRoom() {
       }
 
       const entryId = `${drop.id}_${user.uid}`;
-      const entryPath = `rooms/${LIVE_ROOM_ID}/waitlist/${entryId}`;
+      const entryPath = `rooms/${activeGroupId}/waitlist/${entryId}`;
       setWaitlistBusyDropId(drop.id);
       try {
-        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entryId), {
-          roomId: LIVE_ROOM_ID,
+        await setDoc(doc(db, 'rooms', activeGroupId, 'waitlist', entryId), {
+          roomId: activeGroupId,
           dropId: drop.id,
           userId: user.uid,
           buyerName: safeName,
@@ -1007,17 +1716,17 @@ export function useLiveDropRoom() {
         setWaitlistBusyDropId((curr) => (curr === drop.id ? null : curr));
       }
     },
-    [buyerName, openSignInModal, showFeedback, user]
+    [activeGroupId, buyerName, openSignInModal, showFeedback, user]
   );
 
   const leaveWaitlist = useCallback(
     async (dropId: string) => {
-      if (!user) return;
+      if (!activeGroupId || !user) return;
       const entryId = `${dropId}_${user.uid}`;
-      const entryPath = `rooms/${LIVE_ROOM_ID}/waitlist/${entryId}`;
+      const entryPath = `rooms/${activeGroupId}/waitlist/${entryId}`;
       setWaitlistBusyDropId(dropId);
       try {
-        await deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entryId));
+        await deleteDoc(doc(db, 'rooms', activeGroupId, 'waitlist', entryId));
         showFeedback('Left the waitlist.', 'neutral');
       } catch (error) {
         try {
@@ -1029,19 +1738,19 @@ export function useLiveDropRoom() {
         setWaitlistBusyDropId((curr) => (curr === dropId ? null : curr));
       }
     },
-    [showFeedback, user]
+    [activeGroupId, showFeedback, user]
   );
 
   const promoteWaitlistNext = useCallback(
     async (drop: ProductDropItem) => {
-      if (!user || !isRoomAdmin) return;
+      if (!activeGroupId || !user || !isRoomAdmin) return;
       const queue = getDropWaitlist(waitlist, drop.id);
       const nextBuyer = queue[0];
       if (!nextBuyer) return;
 
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
-      const dropRef = doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id);
-      const entryRef = doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', nextBuyer.id);
+      const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
+      const dropRef = doc(db, 'rooms', activeGroupId, 'drops', drop.id);
+      const entryRef = doc(db, 'rooms', activeGroupId, 'waitlist', nextBuyer.id);
       const claimCode = generateClaimCode();
 
       setWaitlistBusyDropId(drop.id);
@@ -1083,15 +1792,15 @@ export function useLiveDropRoom() {
         setWaitlistBusyDropId((curr) => (curr === drop.id ? null : curr));
       }
     },
-    [isRoomAdmin, showFeedback, user, waitlist]
+    [activeGroupId, isRoomAdmin, showFeedback, user, waitlist]
   );
 
   const relistProduct = useCallback(
     async (dropId: string) => {
-      if (!user || !isRoomAdmin) return;
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      if (!activeGroupId || !user || !isRoomAdmin) return;
+      const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
       try {
-        await updateDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
+        await updateDoc(doc(db, 'rooms', activeGroupId, 'drops', dropId), {
           status: 'available',
           claimConfirmed: false,
           claimedBy: '',
@@ -1109,97 +1818,107 @@ export function useLiveDropRoom() {
         }
       }
     },
-    [isRoomAdmin, showFeedback, user]
+    [activeGroupId, isRoomAdmin, showFeedback, user]
   );
 
   const removeProduct = useCallback(
     async (dropId: string, dropTitle?: string, photoId?: string) => {
-      if (!user || !isRoomAdmin) return;
-      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      if (!activeGroupId || !user || !isRoomAdmin) return;
+      const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
       setRemovingDropId(dropId);
       try {
-        const dropWaitlist = getDropWaitlist(waitlist, dropId);
-        const batch = writeBatch(db);
-        batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId));
-        if (photoId) {
-          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId));
-        }
-        for (const entry of dropWaitlist) {
-          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entry.id));
-        }
-        await batch.commit();
-        showFeedback(
-          dropTitle ? `Removed "${dropTitle}".` : 'Removed book from the room.',
-          'neutral'
-        );
-      } catch (error) {
-        try {
-          handleFirestoreError(error, OperationType.DELETE, dropPath);
-        } catch (wrapped) {
-          setFatalError(wrapped as Error);
-        }
-      } finally {
-        setRemovingDropId((current) => (current === dropId ? null : current));
+      const dropWaitlist = getDropWaitlist(waitlist, dropId);
+      const dropDeliveries = deliveries.filter((d) => d.dropId === dropId);
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'rooms', activeGroupId, 'drops', dropId));
+      if (photoId) {
+        batch.delete(doc(db, 'rooms', activeGroupId, 'photos', photoId));
       }
-    },
-    [isRoomAdmin, showFeedback, user, waitlist]
-  );
+      for (const entry of dropWaitlist) {
+        batch.delete(doc(db, 'rooms', activeGroupId, 'waitlist', entry.id));
+      }
+      for (const delivery of dropDeliveries) {
+        batch.delete(doc(db, 'rooms', activeGroupId, 'deliveries', delivery.id));
+      }
+      await batch.commit();
+      showFeedback(
+        dropTitle ? `Removed "${dropTitle}".` : 'Removed book from the group.',
+        'neutral'
+      );
+    } catch (error) {
+      try {
+        handleFirestoreError(error, OperationType.DELETE, dropPath);
+      } catch (wrapped) {
+        setFatalError(wrapped as Error);
+      }
+    } finally {
+      setRemovingDropId((current) => (current === dropId ? null : current));
+    }
+  },
+  [activeGroupId, deliveries, isRoomAdmin, showFeedback, user, waitlist]
+);
 
   const clearLiveRoom = useCallback(async () => {
-    if (!user || !isRoomAdmin) return;
-    const roomPath = `rooms/${LIVE_ROOM_ID}`;
+    if (!activeGroupId || !user || !isRoomAdmin) return;
+    const roomPath = `rooms/${activeGroupId}`;
     try {
-      const [dropsSnap, msgsSnap, waitlistSnap, photosSnap] = await Promise.all([
+      const [dropsSnap, msgsSnap, waitlistSnap, deliveriesSnap] = await Promise.all([
         getDocs(
           query(
-            collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
-            where('roomId', '==', LIVE_ROOM_ID),
+            collection(db, 'rooms', activeGroupId, 'drops'),
+            where('roomId', '==', activeGroupId),
             limit(200)
           )
         ),
         getDocs(
           query(
-            collection(db, 'rooms', LIVE_ROOM_ID, 'messages'),
-            where('roomId', '==', LIVE_ROOM_ID),
+            collection(db, 'rooms', activeGroupId, 'messages'),
+            where('roomId', '==', activeGroupId),
             limit(200)
           )
         ),
         getDocs(
           query(
-            collection(db, 'rooms', LIVE_ROOM_ID, 'waitlist'),
-            where('roomId', '==', LIVE_ROOM_ID),
+            collection(db, 'rooms', activeGroupId, 'waitlist'),
+            where('roomId', '==', activeGroupId),
             limit(200)
           )
         ),
         getDocs(
           query(
-            collection(db, 'rooms', LIVE_ROOM_ID, 'photos'),
-            where('roomId', '==', LIVE_ROOM_ID),
+            collection(db, 'rooms', activeGroupId, 'deliveries'),
+            where('roomId', '==', activeGroupId),
             limit(200)
           )
         ),
       ]);
 
-      const allDocs = [
-        ...dropsSnap.docs,
-        ...msgsSnap.docs,
-        ...waitlistSnap.docs,
-        ...photosSnap.docs,
+      // Only delete photos referenced by cleared live drops (keep draft photos intact)
+      const dropPhotoRefs = dropsSnap.docs
+        .map((d) => d.data().photoId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map((photoId) => doc(db, 'rooms', activeGroupId, 'photos', photoId));
+
+      const allRefs = [
+        ...dropsSnap.docs.map((d) => d.ref),
+        ...msgsSnap.docs.map((d) => d.ref),
+        ...waitlistSnap.docs.map((d) => d.ref),
+        ...deliveriesSnap.docs.map((d) => d.ref),
+        ...dropPhotoRefs,
       ];
-      if (allDocs.length === 0) {
-        showFeedback('The live room is already clear.', 'neutral');
+      if (allRefs.length === 0) {
+        showFeedback('This group is already clear.', 'neutral');
         return;
       }
 
-      // Firestore batch limit is 500 writes
-      for (let i = 0; i < allDocs.length; i += 400) {
+      for (let i = 0; i < allRefs.length; i += 400) {
         const batch = writeBatch(db);
-        for (const d of allDocs.slice(i, i + 400)) {
-          batch.delete(d.ref);
+        for (const ref of allRefs.slice(i, i + 400)) {
+          batch.delete(ref);
         }
         await batch.commit();
       }
-      showFeedback('Live room cleared for everyone.', 'neutral');
+      showFeedback('Group room cleared for everyone.', 'neutral');
     } catch (error) {
       try {
         handleFirestoreError(error, OperationType.DELETE, roomPath);
@@ -1207,12 +1926,12 @@ export function useLiveDropRoom() {
         setFatalError(wrapped as Error);
       }
     }
-  }, [isRoomAdmin, showFeedback, user]);
+  }, [activeGroupId, isRoomAdmin, showFeedback, user]);
 
   const hasHydrated =
     authReady &&
-    roomChecked &&
-    (!roomActive || (dropsLoaded && messagesLoaded));
+    (!activeGroupId ||
+      (roomChecked && (!roomActive || (dropsLoaded && messagesLoaded))));
 
   return {
     authReady,
@@ -1226,10 +1945,15 @@ export function useLiveDropRoom() {
     closeSignInModal,
     handleSignIn,
     handleSignOut,
+    groupStats,
+    statsLoading,
     items,
     drops,
+    drafts,
+    deliveries,
     waitlist,
     photoCache,
+    pinnedNote,
     clientId: user?.uid ?? '',
     isRoomAdmin,
     activeRole,
@@ -1237,6 +1961,8 @@ export function useLiveDropRoom() {
     adminName,
     buyerName,
     preferredCurrency,
+    soundEnabled,
+    toggleSound,
     roomActive,
     hasHydrated,
     feedback,
@@ -1244,6 +1970,9 @@ export function useLiveDropRoom() {
     removingDropId,
     waitlistBusyDropId,
     deletingMessageId,
+    publishingDraftId,
+    savingDeliveryDropId,
+    savingPinnedNote,
     dismissFeedback: () => setFeedback(null),
     updateDisplayName,
     switchViewRole,
@@ -1251,6 +1980,12 @@ export function useLiveDropRoom() {
     deleteMessage,
     dropProduct,
     editProduct,
+    savePinnedNote,
+    saveDraft,
+    updateDraft,
+    deleteDraft,
+    publishDraft,
+    saveDeliveryDetails,
     claimProduct,
     confirmSale,
     joinWaitlist,

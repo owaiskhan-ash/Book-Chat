@@ -79,9 +79,10 @@ service cloud.firestore {
 
     function isValidRoom(data) {
       return data.keys().hasAll(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'isActive', 'pinnedNote', 'ownerId', 'createdAt', 'updatedAt'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.isActive is bool
+        && (!('pinnedNote' in data) || (data.pinnedNote is string && data.pinnedNote.size() <= 280))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -133,6 +134,50 @@ service cloud.firestore {
             && ('claimedAt' in data) && data.claimedAt is timestamp
           )
         );
+    }
+
+    function isValidBookDraft(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'title', 'price', 'currency', 'note', 'imageUrl',
+          'postedById', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'title', 'author', 'condition', 'price', 'currency', 'note',
+          'imageUrl', 'photoId', 'holdMinutes', 'postedById', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && (!('author' in data) || (data.author is string && data.author.size() <= 80))
+        && (!('condition' in data) || isValidCondition(data.condition))
+        && data.price is number && data.price > 0 && data.price <= 1000000
+        && isValidCurrency(data.currency)
+        && data.note is string && data.note.size() <= 240
+        && data.imageUrl is string && data.imageUrl.size() <= 500
+        && (data.imageUrl == '' || data.imageUrl.matches('^https://.+$'))
+        && (!('photoId' in data) || (data.photoId is string && data.photoId.size() <= 128 && (data.photoId == '' || data.photoId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('holdMinutes' in data) || isValidHoldMinutes(data.holdMinutes))
+        && isValidId(data.postedById)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryDetails(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'dropId', 'buyerId', 'contactHandle',
+          'shippingAddress', 'deliveryNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'dropId', 'buyerId', 'contactHandle',
+          'shippingAddress', 'deliveryNote', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && isValidId(data.dropId)
+        && isValidId(data.buyerId)
+        && data.contactHandle is string && data.contactHandle.size() >= 1 && data.contactHandle.size() <= 80
+        && data.shippingAddress is string && data.shippingAddress.size() <= 300
+        && data.deliveryNote is string && data.deliveryNote.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidDropPhoto(data, roomId) {
@@ -202,7 +247,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'pinnedNote', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(roomId);
 
       // -------------------------------------------------------
@@ -276,6 +321,97 @@ service cloud.firestore {
           );
 
         allow delete: if isAdmin() && isValidId(roomId) && isValidId(dropId);
+      }
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/drafts/{draftId}
+      // Strictly admin-only private pre-drop queue.
+      // -------------------------------------------------------
+      match /drafts/{draftId} {
+        allow get: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(draftId)
+          && existing().roomId == roomId;
+
+        allow list: if isAdmin()
+          && isValidId(roomId)
+          && existing().roomId == roomId;
+
+        allow create: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(draftId)
+          && isValidBookDraft(incoming(), roomId)
+          && incoming().postedById == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isRoomActive(roomId);
+
+        allow update: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(draftId)
+          && isValidBookDraft(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().postedById == existing().postedById
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'author', 'condition', 'price', 'currency',
+            'note', 'imageUrl', 'photoId', 'holdMinutes', 'updatedAt'
+          ]);
+
+        allow delete: if isAdmin() && isValidId(roomId) && isValidId(draftId);
+      }
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/deliveries/{deliveryId}
+      // Strictly isolated PII: readable only by winning buyer or room admin.
+      // -------------------------------------------------------
+      match /deliveries/{deliveryId} {
+        allow get: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(deliveryId)
+          && existing().roomId == roomId
+          && (isAdmin() || existing().buyerId == request.auth.uid);
+
+        allow list: if isVerifiedUser()
+          && isValidId(roomId)
+          && existing().roomId == roomId
+          && (isAdmin() || existing().buyerId == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(deliveryId)
+          && isValidDeliveryDetails(incoming(), roomId)
+          && incoming().buyerId == request.auth.uid
+          && deliveryId == incoming().dropId + '_' + request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isRoomActive(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.status == 'claimed'
+          && get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.claimedById == request.auth.uid;
+
+        allow update: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(deliveryId)
+          && isValidDeliveryDetails(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().dropId == existing().dropId
+          && incoming().buyerId == existing().buyerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().buyerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'contactHandle', 'shippingAddress', 'deliveryNote', 'updatedAt'
+          ])
+          && isRoomActive(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/drops/$(existing().dropId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(existing().dropId)).data.claimedById == request.auth.uid;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(deliveryId)
+          && (isAdmin() || existing().buyerId == request.auth.uid);
       }
 
       // -------------------------------------------------------

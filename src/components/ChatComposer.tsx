@@ -47,15 +47,15 @@ export function ChatComposer({
 
   if (!isSignedIn) {
     return (
-      <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-2 sm:py-4 backdrop-blur-sm">
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3.5 py-1.5">
-          <span className="truncate text-sm text-zinc-500">
+      <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-1 sm:py-4 backdrop-blur-sm">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3 py-0.5 sm:px-3.5 sm:py-1.5">
+          <span className="truncate text-xs sm:text-sm text-zinc-500">
             Sign in with Google to chat or claim books
           </span>
           <button
             type="button"
             onClick={onRequireSignIn}
-            className="min-h-9 rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            className="min-h-8 sm:min-h-9 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-1 sm:py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             Sign In
           </button>
@@ -65,7 +65,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-2.5 sm:py-4 backdrop-blur-sm">
+    <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-1.5 sm:py-4 backdrop-blur-sm">
       <form onSubmit={handleSubmit} noValidate className="flex items-center gap-2.5">
         <label htmlFor="live-chat-input" className="sr-only">
           Chat message
@@ -81,13 +81,13 @@ export function ChatComposer({
             if (error) setError(null);
           }}
           placeholder={placeholder}
-          className="min-h-11 flex-1 rounded-xl border border-zinc-200/90 bg-white px-4 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-zinc-900 focus:outline-none disabled:opacity-60"
+          className="min-h-9 sm:min-h-11 flex-1 rounded-xl border border-zinc-200/90 bg-white px-3.5 sm:px-4 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-zinc-900 focus:outline-none disabled:opacity-60"
         />
         <button
           type="submit"
           disabled={disabled || sending}
           aria-label="Send message"
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          className="inline-flex min-h-9 sm:min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-3.5 sm:px-4 py-1.5 sm:py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
         >
           <span>{sending ? 'Sending...' : 'Send'}</span>
           <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />

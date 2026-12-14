@@ -1,48 +1,72 @@
 import { useState, type RefObject } from 'react';
 import { Check, Link2, LogOut, RotateCcw } from 'lucide-react';
 import {
+  buildBuyerInviteUrl,
+  DROP_GROUPS,
   formatPrice,
   MAX_NAME_LENGTH,
+  type BookDraftItem,
+  type DropGroupConfig,
+  type DropGroupId,
   type ProductDropItem,
   type UserRole,
 } from '../shared/dropEngine';
 
 interface RightRailProps {
+  activeGroup: DropGroupConfig;
   isSignedIn: boolean;
   signingIn: boolean;
   isRoomAdmin: boolean;
   activeRole: UserRole;
   displayName: string;
   availableDrops: ProductDropItem[];
+  drafts: BookDraftItem[];
+  publishingDraftId: string | null;
   nameInputRef?: RefObject<HTMLInputElement | null>;
+  onSelectGroup: (groupId: DropGroupId) => void;
+  onGoHome: () => void;
   onDisplayNameChange: (name: string) => void;
   onSwitchRole: (role: UserRole) => void;
   onJumpToDrop: (dropId: string) => void;
+  onOpenAddDraft: () => void;
+  onEditDraft: (draft: BookDraftItem) => void;
+  onPublishDraft: (draft: BookDraftItem) => void;
+  onDeleteDraft: (draft: BookDraftItem) => void;
   onClearLiveRoom: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
 }
 
 export function RightRail({
+  activeGroup,
   isSignedIn,
   signingIn,
   isRoomAdmin,
   activeRole,
   displayName,
   availableDrops,
+  drafts,
+  publishingDraftId,
   nameInputRef,
+  onSelectGroup,
+  onGoHome,
   onDisplayNameChange,
   onSwitchRole,
   onJumpToDrop,
+  onOpenAddDraft,
+  onEditDraft,
+  onPublishDraft,
+  onDeleteDraft,
   onClearLiveRoom,
   onSignIn,
   onSignOut,
 }: RightRailProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
 
   const handleCopyBuyerLink = async () => {
-    const url = `${window.location.origin}/?role=buyer`;
+    const url = buildBuyerInviteUrl(window.location.origin, activeGroup.id);
     try {
       await navigator.clipboard.writeText(url);
       setCopiedLink(true);
@@ -55,8 +79,47 @@ export function RightRail({
 
   return (
     <div className="space-y-8 text-sm">
+      {/* Drop Group Switcher */}
+      <section aria-label="Drop group">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs text-zinc-500">Drop group</span>
+          <button
+            type="button"
+            onClick={onGoHome}
+            className="text-xs text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+          >
+            All groups
+          </button>
+        </div>
+        <div
+          role="group"
+          aria-label="Switch between 12 PM Group and 10 PM Group"
+          className="mt-2 grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1"
+        >
+          {DROP_GROUPS.map((group) => {
+            const isCurrent = group.id === activeGroup.id;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                onClick={() => onSelectGroup(group.id)}
+                aria-pressed={isCurrent}
+                className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  isCurrent
+                    ? 'bg-white text-zinc-900 shadow-xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {group.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-zinc-500">{activeGroup.daysLabel}</p>
+      </section>
+
       {/* Identity & Role */}
-      <section aria-label="Session identity">
+      <section aria-label="Session identity" className="border-t border-zinc-200/70 pt-6">
         {!isSignedIn ? (
           <div>
             <h2 className="text-xs font-medium text-zinc-900">
@@ -153,6 +216,115 @@ export function RightRail({
           </>
         )}
       </section>
+
+      {/* Admin Private Draft Queue */}
+      {isSignedIn && isRoomAdmin && activeRole === 'admin' && (
+        <section
+          aria-label="Private draft queue"
+          className="border-t border-zinc-200/70 pt-6"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <h2 className="text-xs font-medium text-zinc-900">Draft queue</h2>
+              <span className="font-mono text-xs tabular-nums text-zinc-400">
+                {drafts.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAddDraft}
+              className="text-xs text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+            >
+              + Add draft
+            </button>
+          </div>
+
+          {drafts.length === 0 ? (
+            <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+              Prepare books privately before the drop opens, then publish them live one by one.
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2.5">
+              {drafts.map((draft) => {
+                const isPublishing = publishingDraftId === draft.id;
+                const isConfirmingDel = confirmDeleteDraftId === draft.id;
+                return (
+                  <li
+                    key={draft.id}
+                    className="rounded-lg border border-zinc-200/80 bg-white px-3 py-2.5"
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate text-xs font-medium text-zinc-900">
+                        {draft.title}
+                      </span>
+                      <span className="font-mono text-xs tabular-nums text-zinc-600 shrink-0">
+                        {formatPrice(draft.price, draft.currency)}
+                      </span>
+                    </div>
+                    {draft.author && (
+                      <p className="mt-0.5 truncate text-[11px] text-zinc-500">
+                        by {draft.author}
+                      </p>
+                    )}
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2">
+                      {isConfirmingDel ? (
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteDraftId(null);
+                              onDeleteDraft(draft);
+                            }}
+                            className="text-[11px] font-medium text-red-700 underline decoration-red-300 underline-offset-4"
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDraftId(null)}
+                            className="text-[11px] text-zinc-500 hover:text-zinc-900"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isPublishing}
+                            onClick={() => onPublishDraft(draft)}
+                            className="text-xs font-medium text-[#15803D] underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900 disabled:opacity-60 whitespace-nowrap"
+                          >
+                            {isPublishing ? 'Dropping...' : 'Drop Live'}
+                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              disabled={isPublishing}
+                              onClick={() => onEditDraft(draft)}
+                              className="text-[11px] text-zinc-600 hover:text-zinc-900"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isPublishing}
+                              onClick={() => setConfirmDeleteDraftId(draft.id)}
+                              className="text-[11px] text-zinc-400 hover:text-red-700"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       {/* Active Books Quick Jump */}
       <section

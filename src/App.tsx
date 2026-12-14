@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Pin, Search, X } from 'lucide-react';
 import {
   filterFeedItems,
+  getDropGroupById,
   getDropWaitlist,
-  getHoldStatus,
   getProductCounts,
+  MAX_PINNED_NOTE_LENGTH,
+  parseGroupFromSearch,
+  type BookDraftItem,
+  type DropGroupId,
   type FeedFilter,
   type ProductDropItem,
 } from './shared/dropEngine';
+import { getNextScheduledDrop } from './shared/dropSchedule';
 import { useLiveDropRoom, type BookDropPayload } from './hooks/useLiveDropRoom';
 import { TopBar } from './components/TopBar';
+import { GroupsHome } from './components/GroupsHome';
 import { ProductDropCard } from './components/ProductDropCard';
 import { DropProductModal } from './components/DropProductModal';
 import { RightRail } from './components/RightRail';
@@ -18,6 +24,15 @@ import { SignInModal } from './components/SignInModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
+  const [activeGroupId, setActiveGroupId] = useState<DropGroupId | null>(() =>
+    typeof window !== 'undefined' ? parseGroupFromSearch(window.location.search) : null
+  );
+
+  const activeGroup = useMemo(
+    () => getDropGroupById(activeGroupId),
+    [activeGroupId]
+  );
+
   const {
     authReady,
     user,
@@ -29,16 +44,22 @@ export default function App() {
     closeSignInModal,
     handleSignIn,
     handleSignOut,
+    groupStats,
+    statsLoading,
     items,
-    drops,
+    drafts,
+    deliveries,
     waitlist,
     photoCache,
+    pinnedNote,
     clientId,
     isRoomAdmin,
     activeRole,
     currentDisplayName,
     buyerName,
     preferredCurrency,
+    soundEnabled,
+    toggleSound,
     roomActive,
     hasHydrated,
     feedback,
@@ -46,6 +67,9 @@ export default function App() {
     removingDropId,
     waitlistBusyDropId,
     deletingMessageId,
+    publishingDraftId,
+    savingDeliveryDropId,
+    savingPinnedNote,
     dismissFeedback,
     updateDisplayName,
     switchViewRole,
@@ -53,6 +77,12 @@ export default function App() {
     deleteMessage,
     dropProduct,
     editProduct,
+    savePinnedNote,
+    saveDraft,
+    updateDraft,
+    deleteDraft,
+    publishDraft,
+    saveDeliveryDetails,
     claimProduct,
     confirmSale,
     joinWaitlist,
@@ -61,13 +91,19 @@ export default function App() {
     relistProduct,
     removeProduct,
     clearLiveRoom,
-  } = useLiveDropRoom();
+  } = useLiveDropRoom(activeGroupId);
 
   const isSignedIn = Boolean(user);
 
   const [filter, setFilter] = useState<FeedFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [editingPinnedNote, setEditingPinnedNote] = useState(false);
+  const [pinnedNoteDraft, setPinnedNoteDraft] = useState('');
+  const [pinnedNoteError, setPinnedNoteError] = useState<string | null>(null);
   const [dropModalOpen, setDropModalOpen] = useState(false);
   const [editingDrop, setEditingDrop] = useState<ProductDropItem | null>(null);
+  const [editingDraft, setEditingDraft] = useState<BookDraftItem | null>(null);
+  const [defaultSaveAsDraft, setDefaultSaveAsDraft] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -77,31 +113,59 @@ export default function App() {
   const mobileNameRef = useRef<HTMLInputElement | null>(null);
   const prevItemCountRef = useRef<number>(items.length);
 
-  // Only tick a 1-second clock while at least one unconfirmed hold timer is actively counting down
-  const hasActiveHoldTimer = useMemo(
-    () =>
-      drops.some(
-        (d) =>
-          d.status === 'claimed' &&
-          !d.claimConfirmed &&
-          d.holdMinutes > 0 &&
-          getHoldStatus(d, nowMs).state === 'active'
-      ),
-    [drops, nowMs]
+  const syncUrlGroup = useCallback((nextGroupId: DropGroupId | null) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (nextGroupId) {
+      url.searchParams.set('group', nextGroupId);
+    } else {
+      url.searchParams.delete('group');
+    }
+    window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+  }, []);
+
+  const handleSelectGroup = useCallback(
+    (groupId: DropGroupId) => {
+      setActiveGroupId(groupId);
+      setFilter('all');
+      setSearchQuery('');
+      setEditingPinnedNote(false);
+      setMobileDrawerOpen(false);
+      syncUrlGroup(groupId);
+    },
+    [syncUrlGroup]
   );
 
+  const handleGoHome = useCallback(() => {
+    setActiveGroupId(null);
+    setFilter('all');
+    setSearchQuery('');
+    setEditingPinnedNote(false);
+    setMobileDrawerOpen(false);
+    setDropModalOpen(false);
+    setEditingDrop(null);
+    setEditingDraft(null);
+    setDefaultSaveAsDraft(false);
+    syncUrlGroup(null);
+  }, [syncUrlGroup]);
+
+  // Lightweight 1-second clock powering both the live header drop countdown and active claim hold timers
   useEffect(() => {
-    if (!hasActiveHoldTimer) return;
     const interval = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [hasActiveHoldTimer]);
+  }, []);
+
+  const nextDropCountdown = useMemo(
+    () => getNextScheduledDrop(nowMs, activeGroupId),
+    [nowMs, activeGroupId]
+  );
 
   const counts = useMemo(() => getProductCounts(items), [items]);
   const visibleItems = useMemo(
-    () => filterFeedItems(items, filter),
-    [items, filter]
+    () => filterFeedItems(items, filter, searchQuery),
+    [items, filter, searchQuery]
   );
 
   const availableDrops = useMemo(
@@ -114,14 +178,21 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (items.length > prevItemCountRef.current && filter === 'all') {
+    if (
+      items.length > prevItemCountRef.current &&
+      filter === 'all' &&
+      !searchQuery.trim()
+    ) {
       feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
     prevItemCountRef.current = items.length;
-  }, [items.length, filter]);
+  }, [items.length, filter, searchQuery]);
 
   const handleJumpToDrop = (dropId: string) => {
     setMobileDrawerOpen(false);
+    if (searchQuery.trim()) {
+      setSearchQuery('');
+    }
     if (filter === 'claimed') {
       setFilter('all');
     }
@@ -143,17 +214,39 @@ export default function App() {
 
   const handleOpenCreateModal = () => {
     setEditingDrop(null);
+    setEditingDraft(null);
+    setDefaultSaveAsDraft(false);
+    setDropModalOpen(true);
+  };
+
+  const handleOpenAddDraftModal = () => {
+    setMobileDrawerOpen(false);
+    setEditingDrop(null);
+    setEditingDraft(null);
+    setDefaultSaveAsDraft(true);
     setDropModalOpen(true);
   };
 
   const handleOpenEditModal = (drop: ProductDropItem) => {
+    setEditingDraft(null);
+    setDefaultSaveAsDraft(false);
     setEditingDrop(drop);
+    setDropModalOpen(true);
+  };
+
+  const handleOpenEditDraftModal = (draft: BookDraftItem) => {
+    setMobileDrawerOpen(false);
+    setEditingDrop(null);
+    setDefaultSaveAsDraft(true);
+    setEditingDraft(draft);
     setDropModalOpen(true);
   };
 
   const handleCloseDropModal = () => {
     setDropModalOpen(false);
     setEditingDrop(null);
+    setEditingDraft(null);
+    setDefaultSaveAsDraft(false);
   };
 
   const handleSubmitBookModal = async (payload: BookDropPayload) => {
@@ -163,11 +256,74 @@ export default function App() {
     return dropProduct(payload);
   };
 
+  const handleSaveDraftModal = async (payload: BookDropPayload) => {
+    if (editingDraft) {
+      return updateDraft(editingDraft, payload);
+    }
+    return saveDraft(payload);
+  };
+
+  const handlePublishEditedDraft = async (payload: BookDropPayload) => {
+    if (!editingDraft) {
+      return dropProduct(payload);
+    }
+    const updated = await updateDraft(editingDraft, payload);
+    if (!updated.ok) return updated;
+    const ok = await publishDraft(updated.draft);
+    return ok
+      ? { ok: true as const }
+      : { ok: false as const, error: 'Could not drop draft live.' };
+  };
+
+  const handleOpenPinnedEditor = () => {
+    setPinnedNoteDraft(pinnedNote);
+    setPinnedNoteError(null);
+    setEditingPinnedNote(true);
+  };
+
+  const handleSavePinnedNote = async (noteText: string) => {
+    const res = await savePinnedNote(noteText);
+    if (!res.ok) {
+      setPinnedNoteError(res.error);
+      return;
+    }
+    setPinnedNoteError(null);
+    setEditingPinnedNote(false);
+  };
+
   if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FBFBFB] text-sm text-zinc-400">
         Opening Aire...
       </div>
+    );
+  }
+
+  if (!activeGroup) {
+    return (
+      <>
+        <GroupsHome
+          isSignedIn={isSignedIn}
+          isRoomAdmin={isRoomAdmin}
+          signingIn={signingIn}
+          groupStats={groupStats}
+          statsLoading={statsLoading}
+          countdown={nextDropCountdown}
+          soundEnabled={soundEnabled}
+          onToggleSound={toggleSound}
+          onSelectGroup={handleSelectGroup}
+          onOpenSignIn={() => openSignInModal()}
+          onSignOut={() => void handleSignOut()}
+        />
+        <SignInModal
+          open={signInModalOpen}
+          reason={authPromptReason}
+          signingIn={signingIn}
+          error={authError}
+          onSignIn={handleSignIn}
+          onClose={closeSignInModal}
+        />
+      </>
     );
   }
 
@@ -182,6 +338,10 @@ export default function App() {
         isRoomAdmin={isRoomAdmin}
         activeRole={activeRole}
         buyerName={buyerName}
+        countdown={nextDropCountdown}
+        soundEnabled={soundEnabled}
+        onToggleSound={toggleSound}
+        onGoHome={handleGoHome}
         onOpenDropModal={handleOpenCreateModal}
         onReturnToAdmin={() => switchViewRole('admin')}
         onFocusName={handleFocusName}
@@ -191,23 +351,171 @@ export default function App() {
       <div className="mx-auto flex w-full max-w-5xl flex-1 gap-10 px-4 sm:px-8">
         {/* Main Airy Live Chat & Book Stream */}
         <main className="flex min-w-0 flex-1 flex-col">
-          {/* Quiet non-sticky mobile utility line */}
-          <div className="flex items-center justify-between border-b border-zinc-200/60 py-2.5 text-xs text-zinc-500 lg:hidden">
-            <span>
-              {!isSignedIn
-                ? 'Guest · Read-only'
-                : activeRole === 'admin'
-                  ? 'Admin · Live sync'
-                  : 'Buyer · Live sync'}
-            </span>
+          {/* Quiet non-sticky group context bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/60 py-3 text-xs text-zinc-500">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleGoHome}
+                className="inline-flex items-center gap-1 font-medium text-zinc-700 transition-colors hover:text-zinc-900 whitespace-nowrap"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Groups</span>
+              </button>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-zinc-900">{activeGroup.name}</span>
+              <span aria-hidden="true" className="hidden sm:inline">
+                ·
+              </span>
+              <span className="hidden sm:inline">{activeGroup.daysLabel}</span>
+              {isSignedIn && isRoomAdmin && activeRole === 'admin' && !pinnedNote && !editingPinnedNote && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={handleOpenPinnedEditor}
+                    className="inline-flex items-center gap-1 font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+                  >
+                    <Pin className="h-3 w-3" aria-hidden="true" />
+                    <span>Pin rules</span>
+                  </button>
+                </>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+              className="font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap lg:hidden"
             >
               Room &amp; Account
             </button>
           </div>
+
+          {/* Pinned Room Rules / Host Announcement */}
+          {editingPinnedNote ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSavePinnedNote(pinnedNoteDraft);
+              }}
+              className="border-b border-zinc-200/70 py-3.5"
+            >
+              <label
+                htmlFor="pinned-room-note"
+                className="flex items-center gap-1.5 text-xs font-medium text-zinc-700"
+              >
+                <Pin className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                <span>Pinned room rules for {activeGroup.name}</span>
+              </label>
+              <textarea
+                id="pinned-room-note"
+                rows={2}
+                maxLength={MAX_PINNED_NOTE_LENGTH}
+                value={pinnedNoteDraft}
+                onChange={(e) => {
+                  setPinnedNoteDraft(e.target.value);
+                  if (pinnedNoteError) setPinnedNoteError(null);
+                }}
+                placeholder="e.g. Flat shipping $5 · Claims hold for 15 mins · Bundle up to 4 books"
+                className="mt-2 w-full resize-none rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+              />
+              {pinnedNoteError && (
+                <p role="alert" className="mt-1.5 text-xs text-red-700">
+                  {pinnedNoteError}
+                </p>
+              )}
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                  {pinnedNoteDraft.length}/{MAX_PINNED_NOTE_LENGTH}
+                </span>
+                <div className="flex items-center gap-2.5">
+                  {pinnedNote && (
+                    <button
+                      type="button"
+                      disabled={savingPinnedNote}
+                      onClick={() => void handleSavePinnedNote('')}
+                      className="min-h-8 text-xs text-zinc-500 hover:text-red-700"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingPinnedNote}
+                    onClick={() => setEditingPinnedNote(false)}
+                    className="min-h-8 px-2 text-xs text-zinc-500 hover:text-zinc-900"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingPinnedNote}
+                    className="min-h-8 rounded-lg bg-zinc-900 px-3.5 py-1 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60"
+                  >
+                    {savingPinnedNote ? 'Saving...' : 'Save Note'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : pinnedNote ? (
+            <div
+              data-testid="pinned-room-note"
+              className="flex items-start justify-between gap-4 border-b border-zinc-200/70 bg-white/75 py-3"
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <Pin
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400"
+                  aria-hidden="true"
+                />
+                <p className="text-xs sm:text-[13px] leading-relaxed text-zinc-700 whitespace-pre-line break-words">
+                  {pinnedNote}
+                </p>
+              </div>
+              {isSignedIn && isRoomAdmin && activeRole === 'admin' && (
+                <button
+                  type="button"
+                  onClick={handleOpenPinnedEditor}
+                  className="text-xs text-zinc-500 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                >
+                  Edit
+                </button>
+              )}
+            </div>
+          ) : null}
+
+          {/* Clean Hairline Book Search Bar (non-sticky) */}
+          {hasHydrated && roomActive && (
+            <div className="flex items-center gap-2.5 border-b border-zinc-200/60 py-2">
+              <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+              <label htmlFor="book-search-input" className="sr-only">
+                Search books by title or author
+              </label>
+              <input
+                id="book-search-input"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search books by title or author..."
+                className="min-h-8 w-full bg-transparent text-xs sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+              />
+              {searchQuery.trim() && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400 whitespace-nowrap">
+                    {visibleItems.length} {visibleItems.length === 1 ? 'match' : 'matches'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear book search"
+                    className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Subtle non-blocking feedback notice */}
           {feedback && (
@@ -238,21 +546,28 @@ export default function App() {
           <div data-testid="live-feed" className="flex-1 py-6 sm:py-8">
             {!hasHydrated ? (
               <div className="flex min-h-[42vh] items-center justify-center py-16">
-                <p className="text-sm text-zinc-400">Opening live room...</p>
+                <p className="text-sm text-zinc-400">
+                  Opening {activeGroup.name}...
+                </p>
               </div>
             ) : !roomActive ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
-                <h1 className="font-display text-2xl font-medium text-zinc-900 text-balance">
-                  Waiting for the host to open the room
+                <p className="text-xs text-zinc-500">
+                  {activeGroup.name} · {activeGroup.daysLabel}
+                </p>
+                <h1 className="mt-2 font-display text-2xl font-medium text-zinc-900 text-balance">
+                  Waiting for the host to open {activeGroup.name}
                 </h1>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
-                  As soon as the admin signs in and starts the drop, books and live chat will appear here.
+                  As soon as the admin signs in and opens this group, live books and chat will appear here.
                 </p>
                 {!isSignedIn && (
                   <button
                     type="button"
                     onClick={() =>
-                      openSignInModal('Sign in with Google to open the room as host or join as a buyer.')
+                      openSignInModal(
+                        `Sign in with Google to open ${activeGroup.name} as host or join as a buyer.`
+                      )
                     }
                     className="mt-6 min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800"
                   >
@@ -262,23 +577,38 @@ export default function App() {
               </div>
             ) : visibleItems.length === 0 ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
-                <h1 className="font-display text-2xl font-medium text-zinc-900 text-balance">
-                  {filter === 'available'
-                    ? 'No available books right now'
-                    : filter === 'claimed'
-                      ? 'No claimed books yet'
-                      : 'The room is clear'}
+                <p className="text-xs text-zinc-500">
+                  {activeGroup.name} · {activeGroup.daysLabel}
+                </p>
+                <h1 className="mt-2 font-display text-2xl font-medium text-zinc-900 text-balance">
+                  {searchQuery.trim()
+                    ? `No books matching "${searchQuery.trim()}"`
+                    : filter === 'available'
+                      ? 'No available books right now'
+                      : filter === 'claimed'
+                        ? 'No claimed books yet'
+                        : `${activeGroup.name} is ready`}
                 </h1>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
-                  {filter === 'all'
-                    ? activeRole === 'admin'
-                      ? 'Post a book live into chat or start a conversation. Guests can browse immediately.'
-                      : 'Stay tuned—live books posted by the host will appear here. First buyer to click Buy Now claims the book.'
-                    : 'Switch back to Live Feed to follow the conversation and upcoming drops.'}
+                  {searchQuery.trim()
+                    ? 'Try a different title or author, or clear the search to view the full room.'
+                    : filter === 'all'
+                      ? activeRole === 'admin'
+                        ? 'Post a book live into chat or prepare drafts in the right rail ahead of the drop.'
+                        : 'Stay tuned—live books posted by the host will appear here. First buyer to click Buy Now claims the book.'
+                      : 'Switch back to Live Feed to follow the conversation and upcoming drops.'}
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                  {filter !== 'all' ? (
+                  {searchQuery.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="min-h-10 rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 hover:border-zinc-400"
+                    >
+                      Clear Search
+                    </button>
+                  ) : filter !== 'all' ? (
                     <button
                       type="button"
                       onClick={() => setFilter('all')}
@@ -305,6 +635,14 @@ export default function App() {
                     const uploadedPhotoUrl = item.photoId
                       ? photoCache[item.photoId]
                       : undefined;
+                    const dropDelivery =
+                      item.status === 'claimed' && item.claimedById
+                        ? deliveries.find(
+                            (d) =>
+                              d.dropId === item.id &&
+                              d.buyerId === item.claimedById
+                          ) ?? null
+                        : null;
 
                     return (
                       <ProductDropCard
@@ -312,6 +650,7 @@ export default function App() {
                         drop={item}
                         uploadedPhotoUrl={uploadedPhotoUrl}
                         waitlist={dropWaitlist}
+                        deliveryDetails={dropDelivery}
                         nowMs={nowMs}
                         isSignedIn={isSignedIn}
                         activeRole={activeRole}
@@ -321,9 +660,11 @@ export default function App() {
                         isClaiming={claimingDropId === item.id}
                         isRemoving={removingDropId === item.id}
                         isWaitlistBusy={waitlistBusyDropId === item.id}
+                        isSavingDelivery={savingDeliveryDropId === item.id}
                         onClaim={claimProduct}
                         onJoinWaitlist={joinWaitlist}
                         onLeaveWaitlist={leaveWaitlist}
+                        onSaveDeliveryDetails={saveDeliveryDetails}
                         onConfirmSale={confirmSale}
                         onPromoteNext={promoteWaitlistNext}
                         onEdit={handleOpenEditModal}
@@ -447,7 +788,7 @@ export default function App() {
             }
             placeholder={
               activeRole === 'admin'
-                ? 'Write a message to the room...'
+                ? `Write a message to ${activeGroup.name}...`
                 : 'Ask about a book or say hello...'
             }
             onSendMessage={sendChat}
@@ -461,16 +802,25 @@ export default function App() {
         >
           <div className="sticky top-24">
             <RightRail
+              activeGroup={activeGroup}
               isSignedIn={isSignedIn}
               signingIn={signingIn}
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
               availableDrops={availableDrops}
+              drafts={drafts}
+              publishingDraftId={publishingDraftId}
               nameInputRef={desktopNameRef}
+              onSelectGroup={handleSelectGroup}
+              onGoHome={handleGoHome}
               onDisplayNameChange={updateDisplayName}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
+              onOpenAddDraft={handleOpenAddDraftModal}
+              onEditDraft={handleOpenEditDraftModal}
+              onPublishDraft={(draft) => void publishDraft(draft)}
+              onDeleteDraft={(draft) => void deleteDraft(draft)}
               onClearLiveRoom={clearLiveRoom}
               onSignIn={handleSignIn}
               onSignOut={handleSignOut}
@@ -497,7 +847,7 @@ export default function App() {
           >
             <div className="mb-6 flex items-center justify-between border-b border-zinc-200/70 pb-4">
               <span className="font-display text-xl font-medium text-zinc-900">
-                Room
+                {activeGroup.name}
               </span>
               <button
                 type="button"
@@ -509,16 +859,28 @@ export default function App() {
               </button>
             </div>
             <RightRail
+              activeGroup={activeGroup}
               isSignedIn={isSignedIn}
               signingIn={signingIn}
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
               availableDrops={availableDrops}
+              drafts={drafts}
+              publishingDraftId={publishingDraftId}
               nameInputRef={mobileNameRef}
+              onSelectGroup={handleSelectGroup}
+              onGoHome={handleGoHome}
               onDisplayNameChange={updateDisplayName}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
+              onOpenAddDraft={handleOpenAddDraftModal}
+              onEditDraft={handleOpenEditDraftModal}
+              onPublishDraft={(draft) => {
+                setMobileDrawerOpen(false);
+                void publishDraft(draft);
+              }}
+              onDeleteDraft={(draft) => void deleteDraft(draft)}
               onClearLiveRoom={() => {
                 void clearLiveRoom();
                 setMobileDrawerOpen(false);
@@ -536,16 +898,24 @@ export default function App() {
         </div>
       )}
 
-      {/* Admin Drop / Edit Book Modal */}
+      {/* Admin Drop / Draft / Edit Book Modal */}
       <DropProductModal
         open={dropModalOpen}
         editingDrop={editingDrop}
+        editingDraft={editingDraft}
+        defaultSaveAsDraft={defaultSaveAsDraft}
         existingPhotoUrl={
-          editingDrop?.photoId ? photoCache[editingDrop.photoId] : undefined
+          editingDrop?.photoId
+            ? photoCache[editingDrop.photoId]
+            : editingDraft?.photoId
+              ? photoCache[editingDraft.photoId]
+              : undefined
         }
         defaultCurrency={preferredCurrency}
         onClose={handleCloseDropModal}
         onSubmitDrop={handleSubmitBookModal}
+        onSaveDraft={handleSaveDraftModal}
+        onPublishEditedDraft={handlePublishEditedDraft}
       />
 
       {/* Lightweight Guest Sign-In Modal */}

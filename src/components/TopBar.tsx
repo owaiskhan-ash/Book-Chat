@@ -1,4 +1,6 @@
+import { Volume2, VolumeX } from 'lucide-react';
 import type { FeedFilter, UserRole } from '../shared/dropEngine';
+import type { ScheduledDropCountdown } from '../shared/dropSchedule';
 
 interface TopBarProps {
   filter: FeedFilter;
@@ -9,6 +11,10 @@ interface TopBarProps {
   isRoomAdmin: boolean;
   activeRole: UserRole;
   buyerName: string;
+  countdown: ScheduledDropCountdown;
+  soundEnabled: boolean;
+  onToggleSound: () => void;
+  onGoHome: () => void;
   onOpenDropModal: () => void;
   onReturnToAdmin: () => void;
   onFocusName: () => void;
@@ -24,6 +30,10 @@ export function TopBar({
   isRoomAdmin,
   activeRole,
   buyerName,
+  countdown,
+  soundEnabled,
+  onToggleSound,
+  onGoHome,
   onOpenDropModal,
   onReturnToAdmin,
   onFocusName,
@@ -77,15 +87,16 @@ export function TopBar({
           : 'Name';
 
   return (
-    <header className="sticky top-0 z-30 h-14 sm:h-16 border-b border-zinc-200/80 bg-[#FBFBFB]/92 backdrop-blur-sm">
-      <div className="mx-auto flex h-full max-w-5xl items-center justify-between gap-3 sm:gap-8 px-4 sm:px-8">
+    <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#FBFBFB]/92 backdrop-blur-sm">
+      <div className="mx-auto flex h-11 md:h-16 max-w-5xl items-center justify-between gap-3 sm:gap-6 px-4 sm:px-8">
         {/* Zone 1: Single text wordmark */}
         <a
-          href={isRoomAdmin ? '/' : '/?role=buyer'}
+          href="/"
           onClick={(e) => {
             e.preventDefault();
-            onFilterChange('all');
+            onGoHome();
           }}
+          aria-label="Aire — All drop groups"
           className="font-display text-xl sm:text-2xl font-medium tracking-tight text-zinc-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900"
         >
           Aire
@@ -94,7 +105,7 @@ export function TopBar({
         {/* Zone 2: Concise single-line navigation links */}
         <nav
           aria-label="Feed filters"
-          className="flex items-center gap-3.5 sm:gap-7"
+          className="flex items-center gap-3.5 sm:gap-6"
         >
           {navItems.map((item) => {
             const isActive = filter === item.id;
@@ -104,7 +115,7 @@ export function TopBar({
                 type="button"
                 onClick={() => onFilterChange(item.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative py-2 text-[13px] sm:text-sm transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900 ${
+                className={`relative py-1.5 md:py-2 text-[13px] sm:text-sm transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900 ${
                   isActive
                     ? 'font-medium text-zinc-900'
                     : 'font-normal text-zinc-500 hover:text-zinc-900'
@@ -128,17 +139,95 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Single primary action */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Live countdown, quiet sound toggle, and primary action */}
+        <div className="flex items-center gap-3 md:gap-4 shrink-0">
+          <div
+            data-testid="header-countdown-desktop"
+            aria-live="off"
+            className={`hidden md:flex items-center gap-1.5 font-mono text-xs tabular-nums whitespace-nowrap shrink-0 ${
+              countdown.isLiveWindow
+                ? 'font-medium text-[#15803D]'
+                : 'text-zinc-500'
+            }`}
+          >
+            {countdown.isLiveWindow && (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+              />
+            )}
+            <span>{countdown.compactLabel}</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleSound}
+            aria-pressed={soundEnabled}
+            aria-label={
+              soundEnabled ? 'Mute drop sound alerts' : 'Enable drop sound alerts'
+            }
+            title={soundEnabled ? 'Drop sound on' : 'Drop sound muted'}
+            className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-900 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          >
+            {soundEnabled ? (
+              <Volume2 className="h-4 w-4 text-zinc-800" aria-hidden="true" />
+            ) : (
+              <VolumeX className="h-4 w-4 text-zinc-400" aria-hidden="true" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={handlePrimaryAction}
-            className="min-h-10 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 max-w-[104px] sm:max-w-[150px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            className="min-h-8 md:min-h-10 rounded-lg bg-zinc-900 px-3 sm:px-4 py-1 md:py-2 text-xs sm:text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 max-w-[104px] sm:max-w-[150px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             <span className="sm:hidden">{mobilePrimaryLabel}</span>
             <span className="hidden sm:inline">{primaryLabel}</span>
           </button>
         </div>
+      </div>
+
+      {/* Mobile compact countdown + sound strip */}
+      <div className="flex h-7 items-center justify-between gap-3 border-t border-zinc-200/60 px-4 md:hidden">
+        <div
+          data-testid="header-countdown-mobile"
+          aria-live="off"
+          className={`flex items-center gap-1.5 font-mono text-[11px] tabular-nums whitespace-nowrap ${
+            countdown.isLiveWindow
+              ? 'font-medium text-[#15803D]'
+              : 'text-zinc-500'
+          }`}
+        >
+          {countdown.isLiveWindow && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+            />
+          )}
+          <span>{countdown.compactLabel}</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onToggleSound}
+          aria-pressed={soundEnabled}
+          aria-label={
+            soundEnabled ? 'Mute drop sound alerts' : 'Enable drop sound alerts'
+          }
+          className="inline-flex items-center gap-1 text-[11px] text-zinc-500 transition-colors hover:text-zinc-900 whitespace-nowrap shrink-0"
+        >
+          {soundEnabled ? (
+            <>
+              <Volume2 className="h-3.5 w-3.5 text-zinc-700" aria-hidden="true" />
+              <span>Sound on</span>
+            </>
+          ) : (
+            <>
+              <VolumeX className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+              <span>Muted</span>
+            </>
+          )}
+        </button>
       </div>
     </header>
   );

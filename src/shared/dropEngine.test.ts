@@ -3,21 +3,28 @@ import assert from 'node:assert/strict';
 import {
   addChatMessage,
   addProductDrop,
+  buildBuyerInviteUrl,
   claimProductDrop,
   createEmptyRoomState,
+  DROP_GROUPS,
   editProductDrop,
   filterFeedItems,
   formatCountdown,
   formatPrice,
+  getDropGroupById,
   getDropWaitlist,
   getHoldStatus,
   getProductCounts,
+  matchesBookSearch,
   mergeFeedItem,
   mergeLiveFeed,
+  parseGroupFromSearch,
   relistProductDrop,
   removeChatMessage,
   removeProductDrop,
+  validateDeliveryDetailsInput,
   validateDropInput,
+  validatePinnedNoteInput,
 } from './dropEngine';
 
 test('validateDropInput enforces book fields, multi-currency, holdMinutes, and HTTPS URLs', () => {
@@ -293,3 +300,121 @@ test('mergeLiveFeed, filters, and multi-currency formatPrice work accurately', (
   assert.match(formatPrice(499, 'INR'), /499/);
   assert.match(formatPrice(25, 'EUR'), /€25/);
 });
+
+test('DROP_GROUPS defines 12 PM and 10 PM Mon/Wed/Fri groups and parses URLs safely', () => {
+  assert.equal(DROP_GROUPS.length, 2);
+  assert.equal(DROP_GROUPS[0].id, 'group-12pm');
+  assert.equal(DROP_GROUPS[0].name, '12 PM Group');
+  assert.match(DROP_GROUPS[0].daysLabel, /Monday.*Wednesday.*Friday/);
+  assert.equal(DROP_GROUPS[1].id, 'group-10pm');
+  assert.equal(DROP_GROUPS[1].name, '10 PM Group');
+  assert.match(DROP_GROUPS[1].daysLabel, /Monday.*Wednesday.*Friday/);
+
+  assert.equal(getDropGroupById('group-12pm')?.timeLabel, '12:00 PM');
+  assert.equal(getDropGroupById('group-10pm')?.timeLabel, '10:00 PM');
+  assert.equal(getDropGroupById('unknown'), null);
+
+  assert.equal(parseGroupFromSearch(''), null);
+  assert.equal(parseGroupFromSearch('?group=group-12pm'), 'group-12pm');
+  assert.equal(parseGroupFromSearch('?group=group-10pm&role=buyer'), 'group-10pm');
+  assert.equal(parseGroupFromSearch('?group=bad-id'), null);
+
+  assert.equal(
+    buildBuyerInviteUrl('https://aire.example', 'group-10pm'),
+    'https://aire.example/?group=group-10pm&role=buyer'
+  );
+});
+
+test('matchesBookSearch and filterFeedItems filter books by title, author, and multi-term query', () => {
+  const feed = mergeLiveFeed(
+    [
+      {
+        id: 'd1',
+        kind: 'product',
+        title: 'Design As Art',
+        author: 'Bruno Munari',
+        condition: 'Like New',
+        price: 24,
+        currency: 'USD',
+        note: 'Penguin paperback',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 100,
+        status: 'available',
+      },
+      {
+        id: 'd2',
+        kind: 'product',
+        title: 'Ways of Seeing',
+        author: 'John Berger',
+        condition: 'Good',
+        price: 18,
+        currency: 'USD',
+        note: 'Vintage edition',
+        holdMinutes: 15,
+        claimConfirmed: true,
+        postedBy: 'Host',
+        createdAt: 200,
+        status: 'claimed',
+        claimedBy: 'Clara',
+        claimedById: 'u1',
+        claimCode: 'AR-1111',
+        claimedAt: 250,
+      },
+    ],
+    [
+      {
+        id: 'm1',
+        kind: 'chat',
+        authorName: 'Clara',
+        authorRole: 'buyer',
+        authorId: 'u1',
+        text: 'Looking for Munari books!',
+        createdAt: 150,
+      },
+    ]
+  );
+
+  assert.equal(matchesBookSearch(feed[0] as never, 'munari'), true);
+  assert.equal(matchesBookSearch(feed[0] as never, 'design bruno'), true);
+  assert.equal(matchesBookSearch(feed[0] as never, 'berger'), false);
+
+  // Searching returns matching book drops only (excludes chat messages)
+  const munariResults = filterFeedItems(feed, 'all', 'munari');
+  assert.equal(munariResults.length, 1);
+  assert.equal(munariResults[0].id, 'd1');
+
+  // Respects Available / Claimed tab alongside search query
+  assert.equal(filterFeedItems(feed, 'available', 'berger').length, 0);
+  assert.equal(filterFeedItems(feed, 'claimed', 'berger').length, 1);
+});
+
+test('validatePinnedNoteInput and validateDeliveryDetailsInput enforce blueprint bounds', () => {
+  assert.equal(validatePinnedNoteInput('  Shipping $5 flat · Pay within 15 mins  ').valid, true);
+  assert.equal(validatePinnedNoteInput('').valid, true);
+  assert.equal(validatePinnedNoteInput('a'.repeat(281)).valid, false);
+
+  assert.equal(validateDeliveryDetailsInput({ contactHandle: '   ' }).valid, false);
+  assert.equal(validateDeliveryDetailsInput({ contactHandle: 'x'.repeat(81) }).valid, false);
+  assert.equal(
+    validateDeliveryDetailsInput({
+      contactHandle: '@clara',
+      shippingAddress: 'a'.repeat(301),
+    }).valid,
+    false
+  );
+
+  const ok = validateDeliveryDetailsInput({
+    contactHandle: '  @clara.reads ',
+    shippingAddress: ' 42 Elm St\nApt 4B ',
+    deliveryNote: '  Bundle with next drop  ',
+  });
+  assert.equal(ok.valid, true);
+  if (ok.valid) {
+    assert.equal(ok.contactHandle, '@clara.reads');
+    assert.equal(ok.shippingAddress, '42 Elm St\nApt 4B');
+    assert.equal(ok.deliveryNote, 'Bundle with next drop');
+  }
+});
+

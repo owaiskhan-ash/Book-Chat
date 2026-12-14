@@ -1,8 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { BookOpen } from 'lucide-react';
+import { BookOpen, Lock } from 'lucide-react';
 import {
   formatPrice,
   getHoldStatus,
+  MAX_CONTACT_HANDLE_LENGTH,
+  MAX_DELIVERY_NOTE_LENGTH,
+  MAX_SHIPPING_ADDRESS_LENGTH,
+  validateDeliveryDetailsInput,
+  type DeliveryDetailsItem,
   type ProductDropItem,
   type UserRole,
   type WaitlistEntryItem,
@@ -13,6 +18,7 @@ interface ProductDropCardProps {
   drop: ProductDropItem;
   uploadedPhotoUrl?: string;
   waitlist: WaitlistEntryItem[];
+  deliveryDetails?: DeliveryDetailsItem | null;
   nowMs: number;
   isSignedIn: boolean;
   activeRole: UserRole;
@@ -22,9 +28,14 @@ interface ProductDropCardProps {
   isClaiming: boolean;
   isRemoving: boolean;
   isWaitlistBusy: boolean;
+  isSavingDelivery?: boolean;
   onClaim: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
   onJoinWaitlist: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
   onLeaveWaitlist: (dropId: string) => void;
+  onSaveDeliveryDetails?: (
+    drop: ProductDropItem,
+    input: { contactHandle: string; shippingAddress: string; deliveryNote: string }
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onConfirmSale: (drop: ProductDropItem) => void;
   onPromoteNext: (drop: ProductDropItem) => void;
   onEdit: (drop: ProductDropItem) => void;
@@ -38,6 +49,7 @@ export function ProductDropCard({
   drop,
   uploadedPhotoUrl,
   waitlist,
+  deliveryDetails = null,
   nowMs,
   isSignedIn,
   activeRole,
@@ -47,9 +59,11 @@ export function ProductDropCard({
   isClaiming,
   isRemoving,
   isWaitlistBusy,
+  isSavingDelivery = false,
   onClaim,
   onJoinWaitlist,
   onLeaveWaitlist,
+  onSaveDeliveryDetails,
   onConfirmSale,
   onPromoteNext,
   onEdit,
@@ -63,6 +77,45 @@ export function ProductDropCard({
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [inlineName, setInlineName] = useState(buyerName);
   const [nameError, setNameError] = useState<string | null>(null);
+
+  const [deliveryFormOpen, setDeliveryFormOpen] = useState(false);
+  const [contactHandle, setContactHandle] = useState('');
+  const [shippingAddress, setShippingAddress] = useState('');
+  const [deliveryNote, setDeliveryNote] = useState('');
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+
+  const openDeliveryForm = () => {
+    setContactHandle(deliveryDetails?.contactHandle ?? '');
+    setShippingAddress(deliveryDetails?.shippingAddress ?? '');
+    setDeliveryNote(deliveryDetails?.deliveryNote ?? '');
+    setDeliveryError(null);
+    setDeliveryFormOpen(true);
+  };
+
+  const handleDeliverySubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onSaveDeliveryDetails || isSavingDelivery) return;
+    const check = validateDeliveryDetailsInput({
+      contactHandle,
+      shippingAddress,
+      deliveryNote,
+    });
+    if (!check.valid) {
+      setDeliveryError(check.error);
+      return;
+    }
+    setDeliveryError(null);
+    const res = await onSaveDeliveryDetails(drop, {
+      contactHandle: check.contactHandle,
+      shippingAddress: check.shippingAddress,
+      deliveryNote: check.deliveryNote,
+    });
+    if (!res.ok) {
+      setDeliveryError(res.error);
+      return;
+    }
+    setDeliveryFormOpen(false);
+  };
 
   const displayImageUrl = uploadedPhotoUrl || drop.imageUrl;
   const isAvailable = drop.status === 'available';
@@ -523,6 +576,187 @@ export function ProductDropCard({
                     {waitlist.length > 4 ? ` +${waitlist.length - 4} more` : ''}
                   </p>
                 )}
+
+              {/* Private Buyer Delivery Details (Winning buyer submits/edits; Admin reads privately) */}
+              {isClaimedByMe && onSaveDeliveryDetails && (
+                <div className="border-t border-zinc-200/70 pt-3">
+                  {deliveryFormOpen ? (
+                    <form
+                      onSubmit={handleDeliverySubmit}
+                      noValidate
+                      className="space-y-2.5 rounded-lg border border-zinc-200/80 bg-white p-3.5"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-800">
+                        <Lock className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+                        <span>Private delivery details · visible only to host</span>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`contact-${drop.id}`}
+                          className="block text-[11px] font-medium text-zinc-600"
+                        >
+                          Contact handle or phone (Instagram, WhatsApp, or phone)
+                        </label>
+                        <input
+                          id={`contact-${drop.id}`}
+                          type="text"
+                          required
+                          maxLength={MAX_CONTACT_HANDLE_LENGTH}
+                          value={contactHandle}
+                          onChange={(e) => {
+                            setContactHandle(e.target.value);
+                            if (deliveryError) setDeliveryError(null);
+                          }}
+                          placeholder="e.g. @clara.reads or +1 555-0192"
+                          className="mt-1 min-h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`address-${drop.id}`}
+                          className="block text-[11px] font-medium text-zinc-600"
+                        >
+                          Shipping address or pickup preference (optional)
+                        </label>
+                        <textarea
+                          id={`address-${drop.id}`}
+                          rows={2}
+                          maxLength={MAX_SHIPPING_ADDRESS_LENGTH}
+                          value={shippingAddress}
+                          onChange={(e) => {
+                            setShippingAddress(e.target.value);
+                            if (deliveryError) setDeliveryError(null);
+                          }}
+                          placeholder="Street address, city, postal code, or local pickup"
+                          className="mt-1 w-full resize-none rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`delivery-note-${drop.id}`}
+                          className="block text-[11px] font-medium text-zinc-600"
+                        >
+                          Note for host (optional)
+                        </label>
+                        <input
+                          id={`delivery-note-${drop.id}`}
+                          type="text"
+                          maxLength={MAX_DELIVERY_NOTE_LENGTH}
+                          value={deliveryNote}
+                          onChange={(e) => setDeliveryNote(e.target.value)}
+                          placeholder="e.g. Bundle with my other book"
+                          className="mt-1 min-h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+
+                      {deliveryError && (
+                        <p role="alert" className="text-xs text-red-700">
+                          {deliveryError}
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          disabled={isSavingDelivery}
+                          onClick={() => setDeliveryFormOpen(false)}
+                          className="min-h-8 px-3 py-1 text-xs text-zinc-500 hover:text-zinc-900"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingDelivery}
+                          className="min-h-8 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isSavingDelivery ? 'Saving...' : 'Save Privately'}
+                        </button>
+                      </div>
+                    </form>
+                  ) : deliveryDetails ? (
+                    <div className="rounded-lg border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-zinc-800">
+                          <Lock className="h-3 w-3 text-[#15803D]" aria-hidden="true" />
+                          <span>Delivery details sent privately to host</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openDeliveryForm}
+                          className="text-xs text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900"
+                        >
+                          Edit
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-zinc-600">
+                        <span className="font-medium text-zinc-800">Contact:</span>{' '}
+                        {deliveryDetails.contactHandle}
+                      </p>
+                      {deliveryDetails.shippingAddress && (
+                        <p className="mt-0.5 text-zinc-600 whitespace-pre-line">
+                          <span className="font-medium text-zinc-800">Address:</span>{' '}
+                          {deliveryDetails.shippingAddress}
+                        </p>
+                      )}
+                      {deliveryDetails.deliveryNote && (
+                        <p className="mt-0.5 text-zinc-500">
+                          Note: {deliveryDetails.deliveryNote}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-zinc-600">
+                        <Lock className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                        <span>Share your shipping or contact info privately with the host</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={openDeliveryForm}
+                        className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                      >
+                        Add Delivery Details
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeRole === 'admin' && isRoomAdmin && !isClaimedByMe && (
+                <div className="border-t border-zinc-200/70 pt-3">
+                  {deliveryDetails ? (
+                    <div className="rounded-lg border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-medium text-zinc-800">
+                        <Lock className="h-3 w-3 text-zinc-500" aria-hidden="true" />
+                        <span>Private buyer delivery details</span>
+                      </div>
+                      <p className="mt-1.5 text-zinc-700">
+                        <span className="font-medium text-zinc-900">Contact:</span>{' '}
+                        {deliveryDetails.contactHandle}
+                      </p>
+                      {deliveryDetails.shippingAddress && (
+                        <p className="mt-0.5 text-zinc-700 whitespace-pre-line">
+                          <span className="font-medium text-zinc-900">Address:</span>{' '}
+                          {deliveryDetails.shippingAddress}
+                        </p>
+                      )}
+                      {deliveryDetails.deliveryNote && (
+                        <p className="mt-0.5 text-zinc-500">
+                          Note: {deliveryDetails.deliveryNote}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <span>Waiting for {drop.claimedBy} to share delivery details</span>
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

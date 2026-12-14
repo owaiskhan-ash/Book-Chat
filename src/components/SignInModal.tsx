@@ -1,12 +1,13 @@
-import { useEffect } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Lock, X } from 'lucide-react';
+import { MAX_WHATSAPP_LENGTH, validateWhatsAppNumber } from '../shared/dropEngine';
 
 interface SignInModalProps {
   open: boolean;
   reason: string | null;
   signingIn: boolean;
   error: string | null;
-  onSignIn: () => void;
+  onSignIn: (whatsappNumber?: string) => void;
   onClose: () => void;
 }
 
@@ -18,6 +19,15 @@ export function SignInModal({
   onSignIn,
   onClose,
 }: SignInModalProps) {
+  const [whatsappInput, setWhatsappInput] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setLocalError(null);
+    }
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -30,6 +40,25 @@ export function SignInModal({
   }, [open, signingIn, onClose]);
 
   if (!open) return null;
+
+  const handleContinueClick = () => {
+    if (signingIn) return;
+    const trimmed = whatsappInput.trim();
+    if (trimmed) {
+      const check = validateWhatsAppNumber(trimmed);
+      if (!check.valid) {
+        setLocalError(check.error);
+        return;
+      }
+      setLocalError(null);
+      onSignIn(check.normalized);
+      return;
+    }
+    setLocalError(null);
+    onSignIn();
+  };
+
+  const displayError = localError ?? error;
 
   return (
     <div
@@ -69,9 +98,36 @@ export function SignInModal({
             'Sign in with Google to chat live, claim books instantly, or join a waitlist.'}
         </p>
 
-        {error && (
-          <p role="alert" className="mt-3 text-sm text-red-700">
-            {error}
+        <div className="mt-5">
+          <label
+            htmlFor="signin-whatsapp-input"
+            className="block text-xs font-medium text-zinc-700"
+          >
+            WhatsApp number (for registration & cart details)
+          </label>
+          <input
+            id="signin-whatsapp-input"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel"
+            maxLength={MAX_WHATSAPP_LENGTH + 6}
+            value={whatsappInput}
+            onChange={(e) => {
+              setWhatsappInput(e.target.value);
+              if (localError) setLocalError(null);
+            }}
+            placeholder="e.g. +1 555 019 2834"
+            className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+          />
+          <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-zinc-500">
+            <Lock className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
+            <span>Kept private—saved to your profile after Google sign-in</span>
+          </p>
+        </div>
+
+        {displayError && (
+          <p role="alert" className="mt-3 text-xs text-red-700">
+            {displayError}
           </p>
         )}
 
@@ -79,7 +135,7 @@ export function SignInModal({
           <button
             type="button"
             disabled={signingIn}
-            onClick={onSignIn}
+            onClick={handleContinueClick}
             className="min-h-11 w-full rounded-lg bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             {signingIn ? 'Connecting with Google...' : 'Continue with Google'}

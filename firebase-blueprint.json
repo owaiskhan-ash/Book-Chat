@@ -41,6 +41,13 @@
           "minLength": 0,
           "maxLength": 280
         },
+        "hostWhatsapp": {
+          "type": "string",
+          "description": "Optional business WhatsApp number configured by the host so buyers can send their claimed cart directly on WhatsApp.",
+          "minLength": 0,
+          "maxLength": 16,
+          "pattern": "^(|\\+?[0-9]{7,15})$"
+        },
         "ownerId": {
           "type": "string",
           "description": "UID of the admin who created the room.",
@@ -475,6 +482,44 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private registered user profile storing the user's WhatsApp number, readable only by the user themselves or a verified admin.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the registered user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Preferred display name of the user.",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "description": "Normalized WhatsApp phone number with country code (7 to 15 digits, optional leading +).",
+          "minLength": 7,
+          "maxLength": 16,
+          "pattern": "^\\+?[0-9]{7,15}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user registered their WhatsApp profile."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was last updated."
+        }
+      },
+      "required": ["userId", "displayName", "whatsappNumber", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -482,9 +527,13 @@
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Admin role records keyed by Firebase Auth UID."
     },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Strictly private registered user profiles storing WhatsApp numbers (list denied; get restricted to self or admin)."
+    },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/DropRoom" },
-      "description": "Active live drop room configuration and optional pinned announcement."
+      "description": "Active live drop room configuration, optional pinned announcement, and optional host WhatsApp order number."
     },
     "/rooms/{roomId}/drops/{dropId}": {
       "schema": { "$ref": "#/entities/ProductDrop" },

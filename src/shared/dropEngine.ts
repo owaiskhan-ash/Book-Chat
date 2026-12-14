@@ -86,6 +86,8 @@ export const PHOTO_DATA_URL_PATTERN =
   /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
 export const CLAIM_CODE_PATTERN = /^AR-[0-9]{4}$/;
 export const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+export const WHATSAPP_NUMBER_PATTERN = /^\+?[0-9]{7,15}$/;
+export const MAX_WHATSAPP_LENGTH = 16;
 
 export interface ChatMessageItem {
   id: string;
@@ -917,4 +919,113 @@ export function getProductCounts(items: FeedItem[]): {
     }
   }
   return { available, claimed, totalDrops: available + claimed };
+}
+
+export function normalizeWhatsAppInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const hasLeadingPlus = trimmed.startsWith('+');
+  const stripped = trimmed.replace(/[\s\-().]/g, '');
+  if (hasLeadingPlus) {
+    return `+${stripped.slice(1)}`;
+  }
+  return stripped;
+}
+
+export function validateWhatsAppNumber(
+  raw: string,
+  options?: { allowEmpty?: boolean }
+):
+  | { valid: true; normalized: string; digits: string }
+  | { valid: false; error: string } {
+  const normalized = normalizeWhatsAppInput(raw);
+  if (!normalized) {
+    if (options?.allowEmpty) {
+      return { valid: true, normalized: '', digits: '' };
+    }
+    return {
+      valid: false,
+      error: 'Enter your WhatsApp number with country code (e.g. +1 555 019 2834).',
+    };
+  }
+  if (!WHATSAPP_NUMBER_PATTERN.test(normalized)) {
+    return {
+      valid: false,
+      error: 'Enter a valid WhatsApp number (7 to 15 digits, optional leading +).',
+    };
+  }
+  const digits = normalized.replace(/^\+/, '');
+  return { valid: true, normalized, digits };
+}
+
+export interface CartCurrencyTotal {
+  currency: CurrencyCode;
+  total: number;
+  formatted: string;
+}
+
+export function getCartTotalsByCurrency(
+  items: readonly ProductDropItem[]
+): CartCurrencyTotal[] {
+  const map = new Map<CurrencyCode, number>();
+  for (const item of items) {
+    map.set(item.currency, (map.get(item.currency) ?? 0) + item.price);
+  }
+  return Array.from(map.entries()).map(([currency, total]) => {
+    const rounded = Math.round(total * 100) / 100;
+    return {
+      currency,
+      total: rounded,
+      formatted: formatPrice(rounded, currency),
+    };
+  });
+}
+
+export function buildWhatsAppCartMessage(params: {
+  groupName: string;
+  buyerName: string;
+  buyerWhatsapp?: string;
+  items: readonly ProductDropItem[];
+}): string {
+  const safeBuyer = sanitizeDisplayName(params.buyerName, 'Buyer');
+  const lines: string[] = [
+    `Hi! Here are my Aire cart details (${params.groupName}):`,
+    '',
+  ];
+
+  params.items.forEach((item, index) => {
+    const authorPart = item.author ? ` by ${item.author}` : '';
+    const refPart = item.claimCode ? ` · Ref ${item.claimCode}` : '';
+    const statePart = item.claimConfirmed ? ' (Confirmed)' : '';
+    lines.push(
+      `${index + 1}. ${item.title}${authorPart} — ${formatPrice(item.price, item.currency)}${refPart}${statePart}`
+    );
+  });
+
+  const totals = getCartTotalsByCurrency(params.items);
+  if (totals.length > 0) {
+    lines.push('');
+    lines.push(`Total: ${totals.map((t) => t.formatted).join(' + ')}`);
+  }
+
+  lines.push(`Buyer: ${safeBuyer}`);
+  if (params.buyerWhatsapp && params.buyerWhatsapp.trim()) {
+    lines.push(`WhatsApp: ${params.buyerWhatsapp.trim()}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppCartUrl(params: {
+  recipientPhone?: string;
+  message: string;
+}): string {
+  const encoded = encodeURIComponent(params.message);
+  if (params.recipientPhone) {
+    const check = validateWhatsAppNumber(params.recipientPhone, { allowEmpty: true });
+    if (check.valid && check.digits.length >= 7) {
+      return `https://wa.me/${check.digits}?text=${encoded}`;
+    }
+  }
+  return `https://wa.me/?text=${encoded}`;
 }

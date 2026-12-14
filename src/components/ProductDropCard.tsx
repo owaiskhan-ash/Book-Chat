@@ -1,6 +1,8 @@
-import { useState, type FormEvent } from 'react';
-import { BookOpen, Lock } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { BookOpen, Lock, MessageCircle } from 'lucide-react';
 import {
+  buildWhatsAppCartMessage,
+  buildWhatsAppCartUrl,
   formatPrice,
   getHoldStatus,
   MAX_CONTACT_HANDLE_LENGTH,
@@ -16,9 +18,14 @@ import { formatTime } from '../utils/ephemeralCache';
 
 interface ProductDropCardProps {
   drop: ProductDropItem;
+  groupName?: string;
+  isNewArrival?: boolean;
   uploadedPhotoUrl?: string;
   waitlist: WaitlistEntryItem[];
   deliveryDetails?: DeliveryDetailsItem | null;
+  myClaimedDrops?: ProductDropItem[];
+  userWhatsapp?: string;
+  hostWhatsapp?: string;
   nowMs: number;
   isSignedIn: boolean;
   activeRole: UserRole;
@@ -47,9 +54,14 @@ interface ProductDropCardProps {
 
 export function ProductDropCard({
   drop,
+  groupName = 'Aire Drop',
+  isNewArrival = false,
   uploadedPhotoUrl,
   waitlist,
   deliveryDetails = null,
+  myClaimedDrops = [],
+  userWhatsapp = '',
+  hostWhatsapp = '',
   nowMs,
   isSignedIn,
   activeRole,
@@ -77,6 +89,18 @@ export function ProductDropCard({
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [inlineName, setInlineName] = useState(buyerName);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [justClaimed, setJustClaimed] = useState(false);
+  const prevStatusRef = useRef<'available' | 'claimed'>(drop.status);
+
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = drop.status;
+    if (prev === 'available' && drop.status === 'claimed') {
+      setJustClaimed(true);
+      const timer = window.setTimeout(() => setJustClaimed(false), 1250);
+      return () => window.clearTimeout(timer);
+    }
+  }, [drop.status]);
 
   const [deliveryFormOpen, setDeliveryFormOpen] = useState(false);
   const [contactHandle, setContactHandle] = useState('');
@@ -85,7 +109,7 @@ export function ProductDropCard({
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
 
   const openDeliveryForm = () => {
-    setContactHandle(deliveryDetails?.contactHandle ?? '');
+    setContactHandle(deliveryDetails?.contactHandle || userWhatsapp || '');
     setShippingAddress(deliveryDetails?.shippingAddress ?? '');
     setDeliveryNote(deliveryDetails?.deliveryNote ?? '');
     setDeliveryError(null);
@@ -216,14 +240,35 @@ export function ProductDropCard({
     );
   };
 
+  const cartItemsForWhatsApp =
+    myClaimedDrops.length > 0 ? myClaimedDrops : [drop];
+  const whatsappCartUrl = isClaimedByMe
+    ? buildWhatsAppCartUrl({
+        recipientPhone: hostWhatsapp,
+        message: buildWhatsAppCartMessage({
+          groupName,
+          buyerName: buyerName || drop.claimedBy || 'Buyer',
+          buyerWhatsapp: userWhatsapp,
+          items: cartItemsForWhatsApp,
+        }),
+      })
+    : '';
+
+  const animationClass = justClaimed
+    ? 'animate-aire-drop-claimed'
+    : isNewArrival
+      ? 'animate-aire-feed-arrive'
+      : '';
+
   return (
     <article
       id={`drop-${drop.id}`}
       data-testid={`product-drop-${drop.id}`}
       data-status={drop.status}
-      className={`my-4 max-w-xl overflow-hidden rounded-xl border bg-white transition-colors duration-150 ${
+      data-anim={justClaimed ? 'claimed' : isNewArrival ? 'arriving' : 'idle'}
+      className={`my-4 max-w-xl overflow-hidden rounded-xl border bg-white transition-[border-color,background-color,box-shadow,transform] duration-300 ${
         isAvailable ? 'border-zinc-200/90' : 'border-zinc-200/60 bg-zinc-50/40'
-      }`}
+      } ${animationClass}`}
     >
       {displayImageUrl && (
         <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden bg-[#F4F3F1]">
@@ -249,7 +294,9 @@ export function ProductDropCard({
       <div className="p-5 sm:p-6">
         {/* Clean unboxed inline metadata */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
-          {renderStatusLabel()}
+          <span className={justClaimed ? 'animate-aire-status-pop' : undefined}>
+            {renderStatusLabel()}
+          </span>
           {drop.condition && (
             <>
               <span aria-hidden="true">·</span>
@@ -711,15 +758,47 @@ export function ProductDropCard({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <span className="inline-flex items-center gap-1.5 text-xs text-zinc-600">
                         <Lock className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
-                        <span>Share your shipping or contact info privately with the host</span>
+                        <span>Share your shipping info or send your cart on WhatsApp</span>
                       </span>
-                      <button
-                        type="button"
-                        onClick={openDeliveryForm}
-                        className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={whatsappCartUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {cartItemsForWhatsApp.length > 1
+                              ? `Send Cart (${cartItemsForWhatsApp.length}) on WhatsApp`
+                              : 'Send on WhatsApp'}
+                          </span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={openDeliveryForm}
+                          className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Add Delivery Details
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {deliveryDetails && !deliveryFormOpen && (
+                    <div className="mt-2.5 flex justify-end">
+                      <a
+                        href={whatsappCartUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
                       >
-                        Add Delivery Details
-                      </button>
+                        <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {cartItemsForWhatsApp.length > 1
+                            ? `Send Cart (${cartItemsForWhatsApp.length}) on WhatsApp`
+                            : 'Send Cart on WhatsApp'}
+                        </span>
+                      </a>
                     </div>
                   )}
                 </div>

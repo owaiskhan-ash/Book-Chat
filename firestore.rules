@@ -56,6 +56,10 @@ service cloud.firestore {
       return mins is number && mins in [0, 10, 15, 30, 60];
     }
 
+    function isValidWhatsAppNumber(num) {
+      return num is string && num.size() >= 7 && num.size() <= 16 && num.matches('^\\+?[0-9]{7,15}$');
+    }
+
     function isExistingHoldExpired(dropData) {
       return dropData.status == 'claimed'
         && (!('claimConfirmed' in dropData) || dropData.claimConfirmed == false)
@@ -77,12 +81,23 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'whatsappNumber', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'whatsappNumber', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId) && data.userId == userId
+        && data.displayName is string && data.displayName.size() <= 32
+        && isValidWhatsAppNumber(data.whatsappNumber)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidRoom(data) {
       return data.keys().hasAll(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'isActive', 'pinnedNote', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'isActive', 'pinnedNote', 'hostWhatsapp', 'ownerId', 'createdAt', 'updatedAt'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.isActive is bool
         && (!('pinnedNote' in data) || (data.pinnedNote is string && data.pinnedNote.size() <= 280))
+        && (!('hostWhatsapp' in data) || (data.hostWhatsapp is string && (data.hostWhatsapp == '' || isValidWhatsAppNumber(data.hostWhatsapp))))
         && isValidId(data.ownerId)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -229,8 +244,36 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
+    // Collection: /users/{userId}
+    // Strictly private registered user profiles (WhatsApp PII isolation).
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'whatsappNumber', 'updatedAt']);
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isAdmin());
+    }
+
+    // ---------------------------------------------------------
     // Collection: /rooms/{roomId}
-    // Public read-only guest browsing allowed for active rooms (no PII stored).
+    // Public read-only guest browsing allowed for active rooms.
     // ---------------------------------------------------------
     match /rooms/{roomId} {
       allow get: if isValidId(roomId) && (resource == null || existing().isActive == true || isAdmin());
@@ -247,7 +290,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'pinnedNote', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isActive', 'pinnedNote', 'hostWhatsapp', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(roomId);
 
       // -------------------------------------------------------

@@ -4,6 +4,8 @@ import {
   addChatMessage,
   addProductDrop,
   buildBuyerInviteUrl,
+  buildWhatsAppCartMessage,
+  buildWhatsAppCartUrl,
   claimProductDrop,
   createEmptyRoomState,
   DROP_GROUPS,
@@ -11,6 +13,7 @@ import {
   filterFeedItems,
   formatCountdown,
   formatPrice,
+  getCartTotalsByCurrency,
   getDropGroupById,
   getDropWaitlist,
   getHoldStatus,
@@ -25,6 +28,7 @@ import {
   validateDeliveryDetailsInput,
   validateDropInput,
   validatePinnedNoteInput,
+  validateWhatsAppNumber,
 } from './dropEngine';
 
 test('validateDropInput enforces book fields, multi-currency, holdMinutes, and HTTPS URLs', () => {
@@ -416,5 +420,92 @@ test('validatePinnedNoteInput and validateDeliveryDetailsInput enforce blueprint
     assert.equal(ok.shippingAddress, '42 Elm St\nApt 4B');
     assert.equal(ok.deliveryNote, 'Bundle with next drop');
   }
+});
+
+test('validateWhatsAppNumber, getCartTotalsByCurrency, and WhatsApp cart builders work cleanly', () => {
+  const validIntl = validateWhatsAppNumber(' +1 (555) 019-2834 ');
+  assert.equal(validIntl.valid, true);
+  if (validIntl.valid) {
+    assert.equal(validIntl.normalized, '+15550192834');
+    assert.equal(validIntl.digits, '15550192834');
+  }
+
+  const validLocal = validateWhatsAppNumber('98765 43210');
+  assert.equal(validLocal.valid, true);
+  if (validLocal.valid) {
+    assert.equal(validLocal.normalized, '9876543210');
+    assert.equal(validLocal.digits, '9876543210');
+  }
+
+  assert.equal(validateWhatsAppNumber('').valid, false);
+  assert.equal(validateWhatsAppNumber('', { allowEmpty: true }).valid, true);
+  assert.equal(validateWhatsAppNumber('12345').valid, false);
+  assert.equal(validateWhatsAppNumber('+1-555-BOOKS').valid, false);
+
+  const claimedItems = [
+    {
+      id: 'd1',
+      kind: 'product' as const,
+      title: 'Design As Art',
+      author: 'Bruno Munari',
+      price: 24,
+      currency: 'USD' as const,
+      note: '',
+      holdMinutes: 15 as const,
+      claimConfirmed: false,
+      postedBy: 'Host',
+      createdAt: 100,
+      status: 'claimed' as const,
+      claimedBy: 'Clara',
+      claimedById: 'u1',
+      claimCode: 'AR-4821',
+      claimedAt: 120,
+    },
+    {
+      id: 'd2',
+      kind: 'product' as const,
+      title: 'Ways of Seeing',
+      author: 'John Berger',
+      price: 18.5,
+      currency: 'USD' as const,
+      note: '',
+      holdMinutes: 15 as const,
+      claimConfirmed: true,
+      postedBy: 'Host',
+      createdAt: 200,
+      status: 'claimed' as const,
+      claimedBy: 'Clara',
+      claimedById: 'u1',
+      claimCode: 'AR-9012',
+      claimedAt: 220,
+    },
+  ];
+
+  const totals = getCartTotalsByCurrency(claimedItems);
+  assert.equal(totals.length, 1);
+  assert.equal(totals[0].total, 42.5);
+  assert.equal(totals[0].formatted, '$42.50');
+
+  const msg = buildWhatsAppCartMessage({
+    groupName: '12 PM Group',
+    buyerName: 'Clara',
+    buyerWhatsapp: '+15550192834',
+    items: claimedItems,
+  });
+  assert.match(msg, /12 PM Group/);
+  assert.match(msg, /Design As Art by Bruno Munari/);
+  assert.match(msg, /Ref AR-4821/);
+  assert.match(msg, /Ways of Seeing by John Berger.*\(Confirmed\)/);
+  assert.match(msg, /Total: \$42\.50/);
+  assert.match(msg, /WhatsApp: \+15550192834/);
+
+  const directUrl = buildWhatsAppCartUrl({
+    recipientPhone: '+91 98765 43210',
+    message: msg,
+  });
+  assert.ok(directUrl.startsWith('https://wa.me/919876543210?text='));
+
+  const genericUrl = buildWhatsAppCartUrl({ message: msg });
+  assert.ok(genericUrl.startsWith('https://wa.me/?text='));
 });
 

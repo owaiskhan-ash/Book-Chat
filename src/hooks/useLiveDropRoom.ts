@@ -47,6 +47,7 @@ import {
   validateDeliveryDetailsInput,
   validateDropInput,
   validatePinnedNoteInput,
+  validateWhatsAppNumber,
   type BookCondition,
   type BookDraftItem,
   type ChatMessageItem,
@@ -167,6 +168,12 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const [roomActive, setRoomActive] = useState(false);
   const [roomChecked, setRoomChecked] = useState(false);
   const [pinnedNote, setPinnedNote] = useState('');
+  const [hostWhatsapp, setHostWhatsapp] = useState('');
+  const [userWhatsapp, setUserWhatsapp] = useState('');
+  const [userProfileExists, setUserProfileExists] = useState(false);
+  const [whatsAppModalOpen, setWhatsAppModalOpen] = useState(false);
+  const [savingUserWhatsapp, setSavingUserWhatsapp] = useState(false);
+  const [savingHostWhatsapp, setSavingHostWhatsapp] = useState(false);
   const [drops, setDrops] = useState<ProductDropItem[]>([]);
   const [drafts, setDrafts] = useState<BookDraftItem[]>([]);
   const [deliveries, setDeliveries] = useState<DeliveryDetailsItem[]>([]);
@@ -192,6 +199,8 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const currentUidRef = useRef<string | null>(null);
   const seenDropIdsRef = useRef<Set<string>>(new Set());
   const hasInitialDropSnapshotRef = useRef<boolean>(false);
+  const pendingRegistrationWhatsappRef = useRef<string>('');
+  const whatsAppPromptDismissedUidRef = useRef<string | null>(null);
 
   if (fatalError) {
     throw fatalError;
@@ -324,6 +333,86 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     return unsubscribe;
   }, [isBuyerInvite]);
 
+  // Load or complete private user WhatsApp profile (/users/{uid}) on sign-in
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user || !user.emailVerified) {
+      setUserWhatsapp('');
+      setUserProfileExists(false);
+      setWhatsAppModalOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    const userPath = `users/${user.uid}`;
+    const userRef = doc(db, 'users', user.uid);
+
+    const hydrateUserProfile = async () => {
+      try {
+        const snap = await getDoc(userRef);
+        if (cancelled) return;
+
+        const pendingNum = pendingRegistrationWhatsappRef.current;
+        pendingRegistrationWhatsappRef.current = '';
+
+        if (pendingNum) {
+          const safeName = sanitizeDisplayName(user.displayName ?? '', '');
+          if (snap.exists()) {
+            await updateDoc(userRef, {
+              displayName: safeName,
+              whatsappNumber: pendingNum,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(userRef, {
+              userId: user.uid,
+              displayName: safeName,
+              whatsappNumber: pendingNum,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          if (cancelled) return;
+          setUserWhatsapp(pendingNum);
+          setUserProfileExists(true);
+          setWhatsAppModalOpen(false);
+          showFeedback('WhatsApp number saved to your profile.', 'success');
+          return;
+        }
+
+        if (snap.exists()) {
+          const data = snap.data();
+          const savedNum =
+            typeof data.whatsappNumber === 'string' ? data.whatsappNumber : '';
+          setUserWhatsapp(savedNum);
+          setUserProfileExists(true);
+          if (!savedNum && whatsAppPromptDismissedUidRef.current !== user.uid) {
+            setWhatsAppModalOpen(true);
+          }
+        } else {
+          setUserWhatsapp('');
+          setUserProfileExists(false);
+          if (whatsAppPromptDismissedUidRef.current !== user.uid) {
+            setWhatsAppModalOpen(true);
+          }
+        }
+      } catch (error) {
+        if (!cancelled) {
+          try {
+            handleFirestoreError(error, OperationType.GET, userPath);
+          } catch (wrapped) {
+            setFatalError(wrapped as Error);
+          }
+        }
+      }
+    };
+
+    void hydrateUserProfile();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, showFeedback, user]);
+
   // Load summary counts for both scheduled groups when viewing Groups Home
   useEffect(() => {
     if (!authReady || activeGroupId !== null) return;
@@ -407,6 +496,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       setRoomActive(false);
       setRoomChecked(false);
       setPinnedNote('');
+      setHostWhatsapp('');
       setDrops([]);
       setDrafts([]);
       setDeliveries([]);
@@ -423,6 +513,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     setRoomActive(false);
     setRoomChecked(false);
     setPinnedNote('');
+    setHostWhatsapp('');
     setDrops([]);
     setDrafts([]);
     setDeliveries([]);
@@ -446,6 +537,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           setPinnedNote(
             typeof data.pinnedNote === 'string' ? data.pinnedNote : ''
           );
+          setHostWhatsapp(
+            typeof data.hostWhatsapp === 'string' ? data.hostWhatsapp : ''
+          );
           setRoomChecked(true);
           return;
         }
@@ -456,6 +550,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             title: groupConfig?.name ?? 'Aire Live Drop',
             isActive: true,
             pinnedNote: '',
+            hostWhatsapp: '',
             ownerId: uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -471,6 +566,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         } else if (!initRequested) {
           setRoomActive(false);
           setPinnedNote('');
+          setHostWhatsapp('');
           setRoomChecked(true);
         }
       },
@@ -854,12 +950,24 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     [drops, messages]
   );
 
-  const handleSignIn = useCallback(async () => {
+  const handleSignIn = useCallback(async (registrationWhatsapp?: string) => {
     setSigningIn(true);
     setAuthError(null);
+    if (registrationWhatsapp && registrationWhatsapp.trim()) {
+      const check = validateWhatsAppNumber(registrationWhatsapp);
+      if (!check.valid) {
+        setAuthError(check.error);
+        setSigningIn(false);
+        return;
+      }
+      pendingRegistrationWhatsappRef.current = check.normalized;
+    } else {
+      pendingRegistrationWhatsappRef.current = '';
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
+      pendingRegistrationWhatsappRef.current = '';
       const msg =
         error instanceof Error ? error.message : 'Sign-in was cancelled.';
       setAuthError(
@@ -875,6 +983,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const handleSignOut = useCallback(async () => {
     try {
       await signOut(auth);
+      whatsAppPromptDismissedUidRef.current = null;
       showFeedback('Signed out. You are now browsing as a guest.', 'neutral');
     } catch (error) {
       showFeedback(
@@ -883,6 +992,112 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       );
     }
   }, [showFeedback]);
+
+  const openWhatsAppModal = useCallback(() => {
+    setWhatsAppModalOpen(true);
+  }, []);
+
+  const closeWhatsAppModal = useCallback(() => {
+    if (user?.uid) {
+      whatsAppPromptDismissedUidRef.current = user.uid;
+    }
+    setWhatsAppModalOpen(false);
+  }, [user?.uid]);
+
+  const saveUserWhatsapp = useCallback(
+    async (rawNumber: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!user || !user.emailVerified) {
+        return { ok: false, error: 'Sign in with Google to save your WhatsApp number.' };
+      }
+      const check = validateWhatsAppNumber(rawNumber);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      const userPath = `users/${user.uid}`;
+      const userRef = doc(db, 'users', user.uid);
+      const safeName = sanitizeDisplayName(
+        activeRole === 'admin' ? adminName : buyerName || user.displayName || '',
+        ''
+      );
+
+      setSavingUserWhatsapp(true);
+      try {
+        if (userProfileExists) {
+          await updateDoc(userRef, {
+            displayName: safeName,
+            whatsappNumber: check.normalized,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(userRef, {
+            userId: user.uid,
+            displayName: safeName,
+            whatsappNumber: check.normalized,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        setUserWhatsapp(check.normalized);
+        setUserProfileExists(true);
+        setWhatsAppModalOpen(false);
+        showFeedback('WhatsApp number saved to your account.', 'success');
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(
+            error,
+            userProfileExists ? OperationType.UPDATE : OperationType.CREATE,
+            userPath
+          );
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not save WhatsApp number.' };
+      } finally {
+        setSavingUserWhatsapp(false);
+      }
+    },
+    [activeRole, adminName, buyerName, showFeedback, user, userProfileExists]
+  );
+
+  const saveHostWhatsapp = useCallback(
+    async (rawNumber: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user || !isRoomAdmin) {
+        return { ok: false, error: 'Only the room admin can update the host WhatsApp.' };
+      }
+      const check = validateWhatsAppNumber(rawNumber, { allowEmpty: true });
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      const roomPath = `rooms/${activeGroupId}`;
+      setSavingHostWhatsapp(true);
+      try {
+        await updateDoc(doc(db, 'rooms', activeGroupId), {
+          hostWhatsapp: check.normalized,
+          updatedAt: serverTimestamp(),
+        });
+        showFeedback(
+          check.normalized
+            ? 'Host WhatsApp number updated for buyer carts.'
+            : 'Host WhatsApp number cleared.',
+          'success'
+        );
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, roomPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not update host WhatsApp number.' };
+      } finally {
+        setSavingHostWhatsapp(false);
+      }
+    },
+    [activeGroupId, isRoomAdmin, showFeedback, user]
+  );
 
   const currentDisplayName = activeRole === 'admin' ? adminName : buyerName;
 
@@ -1954,6 +2169,11 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     waitlist,
     photoCache,
     pinnedNote,
+    hostWhatsapp,
+    userWhatsapp,
+    whatsAppModalOpen,
+    savingUserWhatsapp,
+    savingHostWhatsapp,
     clientId: user?.uid ?? '',
     isRoomAdmin,
     activeRole,
@@ -1974,6 +2194,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     savingDeliveryDropId,
     savingPinnedNote,
     dismissFeedback: () => setFeedback(null),
+    openWhatsAppModal,
+    closeWhatsAppModal,
+    saveUserWhatsapp,
+    saveHostWhatsapp,
     updateDisplayName,
     switchViewRole,
     sendChat,

@@ -21,6 +21,7 @@ import { DropProductModal } from './components/DropProductModal';
 import { RightRail } from './components/RightRail';
 import { ChatComposer } from './components/ChatComposer';
 import { SignInModal } from './components/SignInModal';
+import { WhatsAppRegistrationModal } from './components/WhatsAppRegistrationModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
@@ -47,11 +48,17 @@ export default function App() {
     groupStats,
     statsLoading,
     items,
+    drops,
     drafts,
     deliveries,
     waitlist,
     photoCache,
     pinnedNote,
+    hostWhatsapp,
+    userWhatsapp,
+    whatsAppModalOpen,
+    savingUserWhatsapp,
+    savingHostWhatsapp,
     clientId,
     isRoomAdmin,
     activeRole,
@@ -71,6 +78,10 @@ export default function App() {
     savingDeliveryDropId,
     savingPinnedNote,
     dismissFeedback,
+    openWhatsAppModal,
+    closeWhatsAppModal,
+    saveUserWhatsapp,
+    saveHostWhatsapp,
     updateDisplayName,
     switchViewRole,
     sendChat,
@@ -107,11 +118,14 @@ export default function App() {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [arrivingIds, setArrivingIds] = useState<Set<string>>(() => new Set());
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const desktopNameRef = useRef<HTMLInputElement | null>(null);
   const mobileNameRef = useRef<HTMLInputElement | null>(null);
   const prevItemCountRef = useRef<number>(items.length);
+  const knownFeedIdsRef = useRef<Set<string>>(new Set());
+  const feedSeededForGroupRef = useRef<string | null>(null);
 
   const syncUrlGroup = useCallback((nextGroupId: DropGroupId | null) => {
     if (typeof window === 'undefined') return;
@@ -176,6 +190,60 @@ export default function App() {
       ),
     [items]
   );
+
+  const myClaimedDrops = useMemo(
+    () =>
+      isSignedIn && clientId
+        ? drops.filter(
+            (drop) => drop.status === 'claimed' && drop.claimedById === clientId
+          )
+        : [],
+    [clientId, drops, isSignedIn]
+  );
+
+  // Track newly arriving live feed items after initial room hydration for smooth entrance animations
+  useEffect(() => {
+    if (!activeGroupId) {
+      knownFeedIdsRef.current.clear();
+      feedSeededForGroupRef.current = null;
+      setArrivingIds(new Set());
+      return;
+    }
+    if (!hasHydrated) return;
+
+    if (feedSeededForGroupRef.current !== activeGroupId) {
+      knownFeedIdsRef.current = new Set(items.map((item) => item.id));
+      feedSeededForGroupRef.current = activeGroupId;
+      setArrivingIds(new Set());
+      return;
+    }
+
+    const newlyAdded: string[] = [];
+    for (const item of items) {
+      if (!knownFeedIdsRef.current.has(item.id)) {
+        knownFeedIdsRef.current.add(item.id);
+        newlyAdded.push(item.id);
+      }
+    }
+
+    if (newlyAdded.length === 0) return;
+
+    setArrivingIds((prev) => {
+      const next = new Set(prev);
+      for (const id of newlyAdded) next.add(id);
+      return next;
+    });
+
+    const timer = window.setTimeout(() => {
+      setArrivingIds((prev) => {
+        const next = new Set(prev);
+        for (const id of newlyAdded) next.delete(id);
+        return next;
+      });
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [activeGroupId, hasHydrated, items]);
 
   useEffect(() => {
     if (
@@ -322,6 +390,13 @@ export default function App() {
           error={authError}
           onSignIn={handleSignIn}
           onClose={closeSignInModal}
+        />
+        <WhatsAppRegistrationModal
+          open={whatsAppModalOpen}
+          initialNumber={userWhatsapp}
+          saving={savingUserWhatsapp}
+          onSave={saveUserWhatsapp}
+          onSkip={closeWhatsAppModal}
         />
       </>
     );
@@ -648,9 +723,14 @@ export default function App() {
                       <ProductDropCard
                         key={item.id}
                         drop={item}
+                        groupName={activeGroup.name}
+                        isNewArrival={arrivingIds.has(item.id)}
                         uploadedPhotoUrl={uploadedPhotoUrl}
                         waitlist={dropWaitlist}
                         deliveryDetails={dropDelivery}
+                        myClaimedDrops={myClaimedDrops}
+                        userWhatsapp={userWhatsapp}
+                        hostWhatsapp={hostWhatsapp}
                         nowMs={nowMs}
                         isSignedIn={isSignedIn}
                         activeRole={activeRole}
@@ -677,10 +757,14 @@ export default function App() {
                   }
 
                   if (item.kind === 'notice') {
+                    const isNoticeArriving = arrivingIds.has(item.id);
                     return (
                       <div
                         key={item.id}
-                        className="flex items-center gap-3 py-1 text-xs text-zinc-500"
+                        data-anim={isNoticeArriving ? 'arriving' : 'idle'}
+                        className={`flex items-center gap-3 px-2 py-1 text-xs text-zinc-500 ${
+                          isNoticeArriving ? 'animate-aire-chat-arrive' : ''
+                        }`}
                       >
                         <span
                           className="h-px flex-1 bg-zinc-200/80"
@@ -701,12 +785,16 @@ export default function App() {
                     ((activeRole === 'admin' && isRoomAdmin) || isMine);
                   const isConfirmingMsgDelete = confirmDeleteMsgId === item.id;
                   const isDeletingMsg = deletingMessageId === item.id;
+                  const isMsgArriving = arrivingIds.has(item.id);
 
                   return (
                     <div
                       key={item.id}
                       data-testid="chat-message"
-                      className="group max-w-xl"
+                      data-anim={isMsgArriving ? 'arriving' : 'idle'}
+                      className={`group max-w-xl px-1.5 py-1 -mx-1.5 ${
+                        isMsgArriving ? 'animate-aire-chat-arrive' : ''
+                      }`}
                     >
                       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-zinc-500">
                         <div className="flex items-baseline gap-2">
@@ -808,13 +896,21 @@ export default function App() {
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
+              userWhatsapp={userWhatsapp}
+              hostWhatsapp={hostWhatsapp}
+              savingUserWhatsapp={savingUserWhatsapp}
+              savingHostWhatsapp={savingHostWhatsapp}
               availableDrops={availableDrops}
+              myClaimedDrops={myClaimedDrops}
               drafts={drafts}
               publishingDraftId={publishingDraftId}
               nameInputRef={desktopNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
               onDisplayNameChange={updateDisplayName}
+              onSaveUserWhatsapp={saveUserWhatsapp}
+              onSaveHostWhatsapp={saveHostWhatsapp}
+              onOpenWhatsAppModal={openWhatsAppModal}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
               onOpenAddDraft={handleOpenAddDraftModal}
@@ -822,7 +918,7 @@ export default function App() {
               onPublishDraft={(draft) => void publishDraft(draft)}
               onDeleteDraft={(draft) => void deleteDraft(draft)}
               onClearLiveRoom={clearLiveRoom}
-              onSignIn={handleSignIn}
+              onSignIn={() => openSignInModal()}
               onSignOut={handleSignOut}
             />
           </div>
@@ -865,13 +961,24 @@ export default function App() {
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
+              userWhatsapp={userWhatsapp}
+              hostWhatsapp={hostWhatsapp}
+              savingUserWhatsapp={savingUserWhatsapp}
+              savingHostWhatsapp={savingHostWhatsapp}
               availableDrops={availableDrops}
+              myClaimedDrops={myClaimedDrops}
               drafts={drafts}
               publishingDraftId={publishingDraftId}
               nameInputRef={mobileNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
               onDisplayNameChange={updateDisplayName}
+              onSaveUserWhatsapp={saveUserWhatsapp}
+              onSaveHostWhatsapp={saveHostWhatsapp}
+              onOpenWhatsAppModal={() => {
+                setMobileDrawerOpen(false);
+                openWhatsAppModal();
+              }}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
               onOpenAddDraft={handleOpenAddDraftModal}
@@ -887,7 +994,7 @@ export default function App() {
               }}
               onSignIn={() => {
                 setMobileDrawerOpen(false);
-                void handleSignIn();
+                openSignInModal();
               }}
               onSignOut={() => {
                 setMobileDrawerOpen(false);
@@ -918,7 +1025,7 @@ export default function App() {
         onPublishEditedDraft={handlePublishEditedDraft}
       />
 
-      {/* Lightweight Guest Sign-In Modal */}
+      {/* Lightweight Guest Sign-In & WhatsApp Registration Modal */}
       <SignInModal
         open={signInModalOpen}
         reason={authPromptReason}
@@ -926,6 +1033,15 @@ export default function App() {
         error={authError}
         onSignIn={handleSignIn}
         onClose={closeSignInModal}
+      />
+
+      {/* Post-Login WhatsApp Registration Completion Modal */}
+      <WhatsAppRegistrationModal
+        open={whatsAppModalOpen}
+        initialNumber={userWhatsapp}
+        saving={savingUserWhatsapp}
+        onSave={saveUserWhatsapp}
+        onSkip={closeWhatsAppModal}
       />
     </div>
   );

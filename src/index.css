@@ -24,6 +24,107 @@
   }
 }
 
+@keyframes aire-feed-arrive {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0);
+  }
+  42% {
+    opacity: 1;
+    transform: translateY(0) scale(1.012);
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.16);
+    background-color: #fffdf5;
+  }
+  75% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.08);
+    background-color: #fffef9;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+}
+
+@keyframes aire-chat-arrive {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+    background-color: rgba(254, 243, 199, 0.55);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(0) scale(1.005);
+    background-color: rgba(254, 243, 199, 0.35);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    background-color: transparent;
+  }
+}
+
+@keyframes aire-drop-claimed {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(21, 128, 61, 0);
+    border-color: rgba(21, 128, 61, 0.35);
+  }
+  32% {
+    transform: scale(1.018);
+    box-shadow: 0 10px 28px -12px rgba(21, 128, 61, 0.22), 0 0 0 4px rgba(21, 128, 61, 0.16);
+    border-color: rgba(21, 128, 61, 0.55);
+    background-color: #f4fbf7;
+  }
+  68% {
+    transform: scale(0.997);
+    box-shadow: 0 0 0 2px rgba(21, 128, 61, 0.08);
+    border-color: rgba(21, 128, 61, 0.28);
+    background-color: #f9fdfb;
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(21, 128, 61, 0);
+  }
+}
+
+@keyframes aire-status-pop {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.92);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-aire-feed-arrive {
+  animation: aire-feed-arrive 1050ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.animate-aire-chat-arrive {
+  animation: aire-chat-arrive 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  border-radius: 0.5rem;
+}
+
+.animate-aire-drop-claimed {
+  animation: aire-drop-claimed 1150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, box-shadow;
+}
+
+.animate-aire-status-pop {
+  display: inline-block;
+  animation: aire-status-pop 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

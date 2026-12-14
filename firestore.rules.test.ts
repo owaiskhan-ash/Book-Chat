@@ -735,6 +735,40 @@ test('Delivery PII isolation, admin-only drafts, and pinnedNote guards match har
   // Admin-only drafts & pinnedNote guards
   assert.equal(isAdmin(buyerA, emptyAdmins), false);
   assert.equal(isAdmin(adminAuth, emptyAdmins), true);
+
+  // Private /users/{userId} WhatsApp profile PII isolation
+  const WHATSAPP_REGEX = /^\+?[0-9]{7,15}$/;
+  const canReadUserProfile = (
+    auth: MockAuth | null,
+    adminUids: Set<string>,
+    targetUserId: string
+  ) =>
+    isVerifiedUser(auth) &&
+    auth !== null &&
+    isValidId(targetUserId) &&
+    (auth.uid === targetUserId || isAdmin(auth, adminUids));
+
+  const canWriteUserProfile = (
+    auth: MockAuth | null,
+    targetUserId: string,
+    whatsappNumber: string
+  ) =>
+    isVerifiedUser(auth) &&
+    auth !== null &&
+    auth.uid === targetUserId &&
+    WHATSAPP_REGEX.test(whatsappNumber);
+
+  // Buyer B and unauthenticated guest CANNOT read Buyer A's WhatsApp profile
+  assert.equal(canReadUserProfile(buyerB, emptyAdmins, buyerA.uid), false);
+  assert.equal(canReadUserProfile(null, emptyAdmins, buyerA.uid), false);
+  // Buyer A and Admin CAN read Buyer A's profile
+  assert.equal(canReadUserProfile(buyerA, emptyAdmins, buyerA.uid), true);
+  assert.equal(canReadUserProfile(adminAuth, emptyAdmins, buyerA.uid), true);
+
+  // Buyer B cannot overwrite Buyer A's WhatsApp profile; malformed number rejected
+  assert.equal(canWriteUserProfile(buyerB, buyerA.uid, '+15550192834'), false);
+  assert.equal(canWriteUserProfile(buyerA, buyerA.uid, 'abc123'), false);
+  assert.equal(canWriteUserProfile(buyerA, buyerA.uid, '+15550192834'), true);
 });
 
 test('Rules file contains mandatory Eight Pillars guards and matches updated blueprint', () => {
@@ -743,6 +777,11 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /rules_version = '2';/);
   assert.match(rulesText, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
   assert.match(rulesText, /email_verified == true/);
+  assert.match(rulesText, /isValidUserProfile\(incoming\(\), userId\)/);
+  assert.match(rulesText, /isValidWhatsAppNumber/);
+  assert.match(rulesText, /match \/users\/\{userId\}/);
+  assert.match(rulesText, /allow list: if false;/);
+  assert.match(rulesText, /'hostWhatsapp'/);
   assert.match(rulesText, /isValidProductDrop\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidBookDraft\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidDeliveryDetails\(incoming\(\), roomId\)/);

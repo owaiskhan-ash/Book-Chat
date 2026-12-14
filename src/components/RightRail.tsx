@@ -1,10 +1,15 @@
-import { useState, type RefObject } from 'react';
-import { Check, Link2, LogOut, RotateCcw } from 'lucide-react';
+import { useEffect, useState, type FormEvent, type RefObject } from 'react';
+import { Check, Copy, Link2, LogOut, MessageCircle, RotateCcw } from 'lucide-react';
 import {
   buildBuyerInviteUrl,
+  buildWhatsAppCartMessage,
+  buildWhatsAppCartUrl,
   DROP_GROUPS,
   formatPrice,
+  getCartTotalsByCurrency,
   MAX_NAME_LENGTH,
+  MAX_WHATSAPP_LENGTH,
+  validateWhatsAppNumber,
   type BookDraftItem,
   type DropGroupConfig,
   type DropGroupId,
@@ -19,13 +24,25 @@ interface RightRailProps {
   isRoomAdmin: boolean;
   activeRole: UserRole;
   displayName: string;
+  userWhatsapp: string;
+  hostWhatsapp: string;
+  savingUserWhatsapp: boolean;
+  savingHostWhatsapp: boolean;
   availableDrops: ProductDropItem[];
+  myClaimedDrops: ProductDropItem[];
   drafts: BookDraftItem[];
   publishingDraftId: string | null;
   nameInputRef?: RefObject<HTMLInputElement | null>;
   onSelectGroup: (groupId: DropGroupId) => void;
   onGoHome: () => void;
   onDisplayNameChange: (name: string) => void;
+  onSaveUserWhatsapp: (
+    whatsappNumber: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onSaveHostWhatsapp: (
+    whatsappNumber: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onOpenWhatsAppModal: () => void;
   onSwitchRole: (role: UserRole) => void;
   onJumpToDrop: (dropId: string) => void;
   onOpenAddDraft: () => void;
@@ -44,13 +61,21 @@ export function RightRail({
   isRoomAdmin,
   activeRole,
   displayName,
+  userWhatsapp,
+  hostWhatsapp,
+  savingUserWhatsapp,
+  savingHostWhatsapp,
   availableDrops,
+  myClaimedDrops,
   drafts,
   publishingDraftId,
   nameInputRef,
   onSelectGroup,
   onGoHome,
   onDisplayNameChange,
+  onSaveUserWhatsapp,
+  onSaveHostWhatsapp,
+  onOpenWhatsAppModal,
   onSwitchRole,
   onJumpToDrop,
   onOpenAddDraft,
@@ -62,8 +87,25 @@ export function RightRail({
   onSignOut,
 }: RightRailProps) {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCart, setCopiedCart] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [confirmDeleteDraftId, setConfirmDeleteDraftId] = useState<string | null>(null);
+
+  const [editingMyWhatsapp, setEditingMyWhatsapp] = useState(false);
+  const [myWhatsappDraft, setMyWhatsappDraft] = useState(userWhatsapp);
+  const [myWhatsappError, setMyWhatsappError] = useState<string | null>(null);
+
+  const [editingHostWhatsapp, setEditingHostWhatsapp] = useState(false);
+  const [hostWhatsappDraft, setHostWhatsappDraft] = useState(hostWhatsapp);
+  const [hostWhatsappError, setHostWhatsappError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMyWhatsappDraft(userWhatsapp);
+  }, [userWhatsapp]);
+
+  useEffect(() => {
+    setHostWhatsappDraft(hostWhatsapp);
+  }, [hostWhatsapp]);
 
   const handleCopyBuyerLink = async () => {
     const url = buildBuyerInviteUrl(window.location.origin, activeGroup.id);
@@ -75,6 +117,70 @@ export function RightRail({
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2400);
     }
+  };
+
+  const cartTotals = getCartTotalsByCurrency(myClaimedDrops);
+  const cartMessage =
+    myClaimedDrops.length > 0
+      ? buildWhatsAppCartMessage({
+          groupName: activeGroup.name,
+          buyerName: displayName || 'Buyer',
+          buyerWhatsapp: userWhatsapp,
+          items: myClaimedDrops,
+        })
+      : '';
+  const cartWhatsAppUrl =
+    myClaimedDrops.length > 0
+      ? buildWhatsAppCartUrl({
+          recipientPhone: hostWhatsapp,
+          message: cartMessage,
+        })
+      : '';
+
+  const handleCopyCartMessage = async () => {
+    if (!cartMessage) return;
+    try {
+      await navigator.clipboard.writeText(cartMessage);
+      setCopiedCart(true);
+      window.setTimeout(() => setCopiedCart(false), 2400);
+    } catch {
+      setCopiedCart(true);
+      window.setTimeout(() => setCopiedCart(false), 2400);
+    }
+  };
+
+  const handleSaveMyWhatsappSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingUserWhatsapp) return;
+    const check = validateWhatsAppNumber(myWhatsappDraft);
+    if (!check.valid) {
+      setMyWhatsappError(check.error);
+      return;
+    }
+    setMyWhatsappError(null);
+    const res = await onSaveUserWhatsapp(check.normalized);
+    if (!res.ok) {
+      setMyWhatsappError(res.error);
+      return;
+    }
+    setEditingMyWhatsapp(false);
+  };
+
+  const handleSaveHostWhatsappSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (savingHostWhatsapp) return;
+    const check = validateWhatsAppNumber(hostWhatsappDraft, { allowEmpty: true });
+    if (!check.valid) {
+      setHostWhatsappError(check.error);
+      return;
+    }
+    setHostWhatsappError(null);
+    const res = await onSaveHostWhatsapp(check.normalized);
+    if (!res.ok) {
+      setHostWhatsappError(res.error);
+      return;
+    }
+    setEditingHostWhatsapp(false);
   };
 
   return (
@@ -118,7 +224,7 @@ export function RightRail({
         <p className="mt-2 text-xs text-zinc-500">{activeGroup.daysLabel}</p>
       </section>
 
-      {/* Identity & Role */}
+      {/* Identity & WhatsApp */}
       <section aria-label="Session identity" className="border-t border-zinc-200/70 pt-6">
         {!isSignedIn ? (
           <div>
@@ -126,7 +232,7 @@ export function RightRail({
               Browsing as guest
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-zinc-500">
-              Sign in with Google to chat live, claim books immediately, or join a waitlist.
+              Sign in with Google and add your WhatsApp number to claim books and send your cart in one tap.
             </p>
             <button
               type="button"
@@ -134,7 +240,7 @@ export function RightRail({
               onClick={onSignIn}
               className="mt-4 min-h-10 w-full rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
             >
-              {signingIn ? 'Connecting...' : 'Continue with Google'}
+              {signingIn ? 'Connecting...' : 'Sign In & Register'}
             </button>
           </div>
         ) : (
@@ -194,6 +300,177 @@ export function RightRail({
               />
             </div>
 
+            {/* Registered WhatsApp Number */}
+            <div className="mt-4">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs text-zinc-500">Your WhatsApp</span>
+                {!editingMyWhatsapp && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!userWhatsapp) {
+                        onOpenWhatsAppModal();
+                      } else {
+                        setMyWhatsappDraft(userWhatsapp);
+                        setMyWhatsappError(null);
+                        setEditingMyWhatsapp(true);
+                      }
+                    }}
+                    className="text-xs text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+                  >
+                    {userWhatsapp ? 'Edit' : 'Add number'}
+                  </button>
+                )}
+              </div>
+
+              {editingMyWhatsapp ? (
+                <form onSubmit={handleSaveMyWhatsappSubmit} noValidate className="mt-1.5 space-y-2">
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={MAX_WHATSAPP_LENGTH + 6}
+                    value={myWhatsappDraft}
+                    onChange={(e) => {
+                      setMyWhatsappDraft(e.target.value);
+                      if (myWhatsappError) setMyWhatsappError(null);
+                    }}
+                    placeholder="+1 555 019 2834"
+                    className="min-h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                  />
+                  {myWhatsappError && (
+                    <p role="alert" className="text-[11px] text-red-700">
+                      {myWhatsappError}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={savingUserWhatsapp}
+                      onClick={() => {
+                        setEditingMyWhatsapp(false);
+                        setMyWhatsappError(null);
+                      }}
+                      className="min-h-8 px-2.5 text-xs text-zinc-500 hover:text-zinc-900"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingUserWhatsapp}
+                      className="min-h-8 rounded-lg bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+                    >
+                      {savingUserWhatsapp ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <p className="mt-1 font-mono text-xs tabular-nums text-zinc-700">
+                  {userWhatsapp || 'Not added yet'}
+                </p>
+              )}
+            </div>
+
+            {/* Admin Host Order WhatsApp Number */}
+            {isRoomAdmin && activeRole === 'admin' && (
+              <div className="mt-4 border-t border-zinc-200/60 pt-4">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-xs text-zinc-500">Host WhatsApp (carts)</span>
+                  {!editingHostWhatsapp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHostWhatsappDraft(hostWhatsapp);
+                        setHostWhatsappError(null);
+                        setEditingHostWhatsapp(true);
+                      }}
+                      className="text-xs text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap"
+                    >
+                      {hostWhatsapp ? 'Edit' : 'Set number'}
+                    </button>
+                  )}
+                </div>
+
+                {editingHostWhatsapp ? (
+                  <form onSubmit={handleSaveHostWhatsappSubmit} noValidate className="mt-1.5 space-y-2">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={MAX_WHATSAPP_LENGTH + 6}
+                      value={hostWhatsappDraft}
+                      onChange={(e) => {
+                        setHostWhatsappDraft(e.target.value);
+                        if (hostWhatsappError) setHostWhatsappError(null);
+                      }}
+                      placeholder="e.g. +1 555 019 2834"
+                      className="min-h-9 w-full rounded-lg border border-zinc-300 bg-white px-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                    />
+                    {hostWhatsappError && (
+                      <p role="alert" className="text-[11px] text-red-700">
+                        {hostWhatsappError}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      {hostWhatsapp ? (
+                        <button
+                          type="button"
+                          disabled={savingHostWhatsapp}
+                          onClick={async () => {
+                            const res = await onSaveHostWhatsapp('');
+                            if (res.ok) setEditingHostWhatsapp(false);
+                          }}
+                          className="text-[11px] text-zinc-500 hover:text-red-700"
+                        >
+                          Clear
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savingHostWhatsapp}
+                          onClick={() => {
+                            setEditingHostWhatsapp(false);
+                            setHostWhatsappError(null);
+                          }}
+                          className="min-h-8 px-2.5 text-xs text-zinc-500 hover:text-zinc-900"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingHostWhatsapp}
+                          className="min-h-8 rounded-lg bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+                        >
+                          {savingHostWhatsapp ? 'Saving...' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : hostWhatsapp ? (
+                  <p className="mt-1 font-mono text-xs tabular-nums text-zinc-700">
+                    {hostWhatsapp}
+                  </p>
+                ) : (
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-zinc-400">
+                      Receives buyer carts on WhatsApp
+                    </span>
+                    {userWhatsapp && (
+                      <button
+                        type="button"
+                        disabled={savingHostWhatsapp}
+                        onClick={() => void onSaveHostWhatsapp(userWhatsapp)}
+                        className="text-[11px] font-medium text-[#15803D] underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900"
+                      >
+                        Use mine
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {isRoomAdmin && (
               <button
                 type="button"
@@ -216,6 +493,94 @@ export function RightRail({
           </>
         )}
       </section>
+
+      {/* Buyer Cart & Send Cart on WhatsApp */}
+      {isSignedIn && (
+        <section
+          aria-label="Your cart"
+          data-testid="whatsapp-cart-section"
+          className="border-t border-zinc-200/70 pt-6"
+        >
+          <div className="flex items-baseline justify-between">
+            <h2 className="text-xs font-medium text-zinc-900">Your cart</h2>
+            <span className="font-mono text-xs tabular-nums text-zinc-400">
+              {myClaimedDrops.length}
+            </span>
+          </div>
+
+          {myClaimedDrops.length === 0 ? (
+            <p className="mt-3 text-xs leading-relaxed text-zinc-500">
+              Books you claim appear here—send your cart details on WhatsApp in one tap.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-3">
+              <ul className="space-y-1.5">
+                {myClaimedDrops.map((drop) => (
+                  <li key={drop.id}>
+                    <button
+                      type="button"
+                      onClick={() => onJumpToDrop(drop.id)}
+                      className="group flex min-h-9 w-full items-baseline justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-zinc-100/80"
+                    >
+                      <span className="min-w-0 truncate text-xs text-zinc-800 group-hover:text-zinc-900">
+                        {drop.title}
+                        {drop.claimCode && (
+                          <span className="ml-1.5 font-mono text-[11px] text-zinc-400">
+                            {drop.claimCode}
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono text-xs tabular-nums text-zinc-600 shrink-0">
+                        {formatPrice(drop.price, drop.currency)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+
+              {cartTotals.length > 0 && (
+                <div className="flex items-baseline justify-between border-t border-zinc-200/70 pt-2.5 text-xs">
+                  <span className="text-zinc-500">Total</span>
+                  <span className="font-mono font-medium tabular-nums text-zinc-900">
+                    {cartTotals.map((t) => t.formatted).join(' + ')}
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-2 pt-1">
+                <a
+                  href={cartWhatsAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="send-cart-whatsapp-btn"
+                  className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
+                >
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Send Cart on WhatsApp</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleCopyCartMessage}
+                  className="inline-flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs text-zinc-600 transition-colors hover:border-zinc-300 hover:text-zinc-900 whitespace-nowrap"
+                >
+                  {copiedCart ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#15803D]" aria-hidden="true" />
+                      <span>Cart details copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Copy cart details</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Admin Private Draft Queue */}
       {isSignedIn && isRoomAdmin && activeRole === 'admin' && (

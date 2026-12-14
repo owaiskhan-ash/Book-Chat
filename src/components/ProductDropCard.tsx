@@ -188,12 +188,6 @@ export function ProductDropCard({
   const myWaitlistPosition = myWaitlistIndex + 1;
   const nextInWaitlist = waitlist[0] ?? null;
 
-  const canBuyerTakeOverExpired =
-    !isAvailable &&
-    holdStatus.state === 'expired' &&
-    !isClaimedByMe &&
-    (waitlist.length === 0 || myWaitlistPosition === 1);
-
   const handleBuyClick = () => {
     if (isClaiming) return;
     if (!isSignedIn) {
@@ -601,7 +595,7 @@ export function ProductDropCard({
                     ? holdStatus.state === 'confirmed'
                       ? `Confirmed. Ref ${drop.claimCode} is locked in for you.`
                       : holdStatus.state === 'expired'
-                        ? 'Your hold expired. Another buyer can claim this book now.'
+                        ? 'Your hold timer ended. Send on WhatsApp or wait for the host to confirm.'
                         : holdStatus.state === 'active'
                           ? `Reserved in your cart (${holdStatus.formatted} left). Send on WhatsApp to confirm.`
                           : `Reserved in your cart (Ref ${drop.claimCode}). Send on WhatsApp to confirm.`
@@ -612,7 +606,7 @@ export function ProductDropCard({
                           ? `You're #${myWaitlistPosition} of ${waitlist.length} in waitlist`
                           : `${waitlist.length} ${waitlist.length === 1 ? 'person' : 'people'} in waitlist`
                         : holdStatus.state === 'expired'
-                          ? 'Previous hold expired. Open to claim now.'
+                          ? 'Hold expired. Host decides whether to confirm or unhold.'
                           : `Held by ${drop.claimedBy}`}
                 </span>
 
@@ -656,17 +650,7 @@ export function ProductDropCard({
                 {/* Buyer / Guest actions on claimed books */}
                 {activeRole === 'buyer' && !drop.claimConfirmed && !isClaimedByMe && (
                   <div className="flex items-center gap-3">
-                    {canBuyerTakeOverExpired ? (
-                      <button
-                        type="button"
-                        disabled={isClaiming}
-                        onClick={handleBuyClick}
-                        aria-label={`Claim ${drop.title} now`}
-                        className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0"
-                      >
-                        {isClaiming ? 'Claiming...' : 'Claim Now'}
-                      </button>
-                    ) : isOnWaitlist ? (
+                    {isOnWaitlist ? (
                       <button
                         type="button"
                         disabled={isWaitlistBusy}
@@ -749,10 +733,18 @@ export function ProductDropCard({
                         <button
                           type="button"
                           onClick={() => onRelist(drop.id)}
-                          aria-label={`Relist ${drop.title}`}
-                          className="min-h-10 text-xs text-zinc-600 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                          aria-label={
+                            holdStatus.state === 'expired'
+                              ? `Unhold and relist ${drop.title}`
+                              : `Relist ${drop.title}`
+                          }
+                          className={`min-h-10 text-xs whitespace-nowrap shrink-0 ${
+                            holdStatus.state === 'expired'
+                              ? 'font-medium text-amber-800 underline decoration-amber-300 underline-offset-4 hover:text-amber-950'
+                              : 'text-zinc-600 hover:text-zinc-900'
+                          }`}
                         >
-                          Relist
+                          {holdStatus.state === 'expired' ? 'Unhold & Relist' : 'Relist'}
                         </button>
                         <button
                           type="button"

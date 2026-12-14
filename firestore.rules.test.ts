@@ -226,8 +226,8 @@ function canUpdateDrop(
     return true;
   }
 
-  // Action 2: First-buyer claim on available drop
-  if (
+  // Action 2: First-buyer claim on available drop (expired holds only unhold via Admin)
+  return (
     existing.status === 'available' &&
     incoming.status === 'claimed' &&
     incoming.claimConfirmed !== true &&
@@ -235,21 +235,6 @@ function canUpdateDrop(
     incoming.claimedAt === REQUEST_TIME &&
     hasOnlyKeys(changed, [
       'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt',
-    ]) &&
-    roomActive
-  ) {
-    return true;
-  }
-
-  // Action 3: Buyer atomic takeover after unconfirmed hold expires
-  return (
-    isExistingHoldExpired(existing, REQUEST_TIME) &&
-    incoming.status === 'claimed' &&
-    incoming.claimConfirmed !== true &&
-    incoming.claimedById === auth.uid &&
-    incoming.claimedAt === REQUEST_TIME &&
-    hasOnlyKeys(changed, [
-      'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt',
     ]) &&
     roomActive
   );
@@ -647,7 +632,7 @@ test('Legitimate Admin drop/edit/photo, Buyer claim/waitlist/expired-takeover su
     true
   );
 
-  // Buyer B takes over after hold expires
+  // Buyer B CANNOT take over an expired hold automatically (only Admin can unhold)
   assert.equal(
     canUpdateDrop(buyerB, emptyAdmins, 'live', 'drop_1', expiredHoldDrop, {
       ...expiredHoldDrop,
@@ -655,6 +640,21 @@ test('Legitimate Admin drop/edit/photo, Buyer claim/waitlist/expired-takeover su
       claimedById: buyerB.uid,
       claimCode: 'AR-7721',
       claimedAt: REQUEST_TIME,
+      claimConfirmed: false,
+      updatedAt: REQUEST_TIME,
+    }, true),
+    false
+  );
+
+  // Admin CAN unhold/relist an expired hold back to available
+  assert.equal(
+    canUpdateDrop(adminAuth, emptyAdmins, 'live', 'drop_1', expiredHoldDrop, {
+      ...expiredHoldDrop,
+      status: 'available',
+      claimedBy: '',
+      claimedById: '',
+      claimCode: '',
+      claimedAt: null,
       claimConfirmed: false,
       updatedAt: REQUEST_TIME,
     }, true),
@@ -787,7 +787,7 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /isValidDeliveryDetails\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidDropPhoto\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidWaitlistEntry\(incoming\(\), roomId\)/);
-  assert.match(rulesText, /isExistingHoldExpired\(existing\(\)\)/);
+  assert.doesNotMatch(rulesText, /isExistingHoldExpired/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly/);
   assert.match(rulesText, /'pinnedNote'/);
   assert.match(rulesText, /match \/drafts\/\{draftId\}/);

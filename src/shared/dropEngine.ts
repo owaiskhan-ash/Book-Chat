@@ -904,10 +904,7 @@ export function claimProductDrop(
     };
   }
 
-  const holdState = getHoldStatus(target, params.claimedAt);
-  const canTakeOverExpired = target.status === 'claimed' && holdState.state === 'expired';
-
-  if (target.status === 'claimed' && !canTakeOverExpired) {
+  if (target.status === 'claimed') {
     return {
       ok: false,
       code: 'ALREADY_CLAIMED',

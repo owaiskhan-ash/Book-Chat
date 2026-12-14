@@ -64,17 +64,6 @@ service cloud.firestore {
       return num is string && num.size() >= 7 && num.size() <= 16 && num.matches('^\\+?[0-9]{7,15}$');
     }
 
-    function isExistingHoldExpired(dropData) {
-      return dropData.status == 'claimed'
-        && (!('claimConfirmed' in dropData) || dropData.claimConfirmed == false)
-        && ('holdMinutes' in dropData)
-        && dropData.holdMinutes is number
-        && dropData.holdMinutes > 0
-        && ('claimedAt' in dropData)
-        && dropData.claimedAt is timestamp
-        && request.time > dropData.claimedAt + duration.value(dropData.holdMinutes, 'm');
-    }
-
     // ---------------------------------------------------------
     // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
     // ---------------------------------------------------------
@@ -371,20 +360,7 @@ service cloud.firestore {
               && isRoomActive(roomId)
             )
             ||
-            // Action 3: Buyer atomic takeover after an unconfirmed hold timer expires
-            (
-              isExistingHoldExpired(existing())
-              && incoming().status == 'claimed'
-              && (!('claimConfirmed' in incoming()) || incoming().claimConfirmed == false)
-              && incoming().claimedById == request.auth.uid
-              && incoming().claimedAt == request.time
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt'
-              ])
-              && isRoomActive(roomId)
-            )
-            ||
-            // Action 4: Winning buyer voluntarily releases their own unconfirmed hold
+            // Action 3: Winning buyer voluntarily releases their own unconfirmed hold
             (
               existing().status == 'claimed'
               && (!('claimConfirmed' in existing()) || existing().claimConfirmed == false)

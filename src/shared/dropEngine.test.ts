@@ -76,7 +76,7 @@ test('validateDropInput enforces book fields, multi-currency, holdMinutes, and H
   }
 });
 
-test('first buyer claims atomically, active hold blocks second buyer, and expired hold allows takeover', () => {
+test('first buyer claims atomically, active and expired holds block second buyer until admin unholds', () => {
   const initial = createEmptyRoomState('test-session');
   const dropResult = addProductDrop(initial, {
     id: 'drop-1',
@@ -124,11 +124,11 @@ test('first buyer claims atomically, active hold blocks second buyer, and expire
   });
   assert.equal(blockedClaim.ok, false);
 
-  // Hold expired check at +16 mins -> second buyer can take over
+  // Hold expired check at +16 mins -> still blocked until admin decides to unhold/relist
   const expiredHold = getHoldStatus(firstClaim.drop, 10_000 + 16 * 60_000);
   assert.equal(expiredHold.state, 'expired');
 
-  const takeover = claimProductDrop(firstClaim.state, {
+  const blockedAfterExpiry = claimProductDrop(firstClaim.state, {
     dropId: 'drop-1',
     buyerId: 'buyer-marcus',
     buyerName: 'Marcus',
@@ -136,10 +136,29 @@ test('first buyer claims atomically, active hold blocks second buyer, and expire
     claimCode: 'AR-7777',
     noticeId: 'notice-3',
   });
-  assert.equal(takeover.ok, true);
-  if (takeover.ok) {
-    assert.equal(takeover.drop.claimedBy, 'Marcus');
-    assert.equal(takeover.drop.claimCode, 'AR-7777');
+  assert.equal(blockedAfterExpiry.ok, false);
+
+  // Once admin explicitly relists/unholds, second buyer can claim
+  const relisted = relistProductDrop(firstClaim.state, {
+    dropId: 'drop-1',
+    relistedAt: 10_000 + 16 * 60_000 + 30_000,
+    noticeId: 'notice-relist',
+  });
+  assert.equal(relisted.ok, true);
+  if (relisted.ok) {
+    const claimAfterUnhold = claimProductDrop(relisted.state, {
+      dropId: 'drop-1',
+      buyerId: 'buyer-marcus',
+      buyerName: 'Marcus',
+      claimedAt: 10_000 + 17 * 60_000,
+      claimCode: 'AR-7777',
+      noticeId: 'notice-4',
+    });
+    assert.equal(claimAfterUnhold.ok, true);
+    if (claimAfterUnhold.ok) {
+      assert.equal(claimAfterUnhold.drop.claimedBy, 'Marcus');
+      assert.equal(claimAfterUnhold.drop.claimCode, 'AR-7777');
+    }
   }
 
   // Confirmed sale locks hold status permanently

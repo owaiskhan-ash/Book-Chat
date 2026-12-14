@@ -2170,16 +2170,8 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           }
           const data = snap.data();
           const isAvailable = data.status === 'available';
-          const holdMinutes = Number(data.holdMinutes ?? 0);
-          const claimedAtMs = toMillis(data.claimedAt, 0);
-          const isExpiredTakeover =
-            data.status === 'claimed' &&
-            data.claimConfirmed !== true &&
-            holdMinutes > 0 &&
-            claimedAtMs > 0 &&
-            Date.now() > claimedAtMs + holdMinutes * 60_000;
 
-          if (!isAvailable && !isExpiredTakeover) {
+          if (!isAvailable) {
             throw new Error(
               `ALREADY_CLAIMED:${String(data.claimedBy || 'another buyer')}`
             );
@@ -2187,26 +2179,15 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
 
           const waitlistSnap = await tx.get(myWaitlistRef);
 
-          if (isAvailable) {
-            tx.update(dropRef, {
-              status: 'claimed',
-              claimedBy: safeName,
-              claimedById: user.uid,
-              claimCode,
-              claimedAt: serverTimestamp(),
-              claimConfirmed: false,
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            tx.update(dropRef, {
-              claimedBy: safeName,
-              claimedById: user.uid,
-              claimCode,
-              claimedAt: serverTimestamp(),
-              claimConfirmed: false,
-              updatedAt: serverTimestamp(),
-            });
-          }
+          tx.update(dropRef, {
+            status: 'claimed',
+            claimedBy: safeName,
+            claimedById: user.uid,
+            claimCode,
+            claimedAt: serverTimestamp(),
+            claimConfirmed: false,
+            updatedAt: serverTimestamp(),
+          });
 
           if (waitlistSnap.exists()) {
             tx.delete(myWaitlistRef);

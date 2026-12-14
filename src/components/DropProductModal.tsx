@@ -90,6 +90,8 @@ export function DropProductModal({
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const editSourceId = editSource?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
 
@@ -126,6 +128,15 @@ export function DropProductModal({
       titleInputRef.current?.focus();
     }, 30);
 
+    return () => {
+      window.clearTimeout(timer);
+    };
+    // Initialize only when modal opens or switches to a different drop/draft record
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editSourceId]);
+
+  useEffect(() => {
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting) {
         onClose();
@@ -133,10 +144,9 @@ export function DropProductModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.clearTimeout(timer);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, editSource, defaultCurrency, onClose, submitting]);
+  }, [open, onClose, submitting]);
 
   if (!open) return null;
 

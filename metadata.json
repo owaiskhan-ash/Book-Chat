@@ -1,6 +1,6 @@
 {
   "name": "Aire",
-  "description": "An airy, minimal live drop chat room where you post products live and the first buyer claims each piece—kept strictly in temporary device cache with no database storage.",
+  "description": "An airy, minimal live book drop chat room where hosts post books live and the first buyer claims each piece, synced in real time.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

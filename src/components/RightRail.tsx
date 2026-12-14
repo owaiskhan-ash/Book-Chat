@@ -510,7 +510,7 @@ export function RightRail({
 
           {myClaimedDrops.length === 0 ? (
             <p className="mt-3 text-xs leading-relaxed text-zinc-500">
-              Books you claim appear here—send your cart details on WhatsApp in one tap.
+              Books you claim appear here. Send your cart details on WhatsApp in one tap.
             </p>
           ) : (
             <div className="mt-3 space-y-3">

@@ -310,12 +310,12 @@ export default function App() {
     setDropModalOpen(true);
   };
 
-  const handleCloseDropModal = () => {
+  const handleCloseDropModal = useCallback(() => {
     setDropModalOpen(false);
     setEditingDrop(null);
     setEditingDraft(null);
     setDefaultSaveAsDraft(false);
-  };
+  }, []);
 
   const handleSubmitBookModal = async (payload: BookDropPayload) => {
     if (editingDrop) {
@@ -670,7 +670,7 @@ export default function App() {
                     : filter === 'all'
                       ? activeRole === 'admin'
                         ? 'Post a book live into chat or prepare drafts in the right rail ahead of the drop.'
-                        : 'Stay tuned—live books posted by the host will appear here. First buyer to click Buy Now claims the book.'
+                        : 'Stay tuned. Live books posted by the host will appear here. First buyer to click Buy Now claims the book.'
                       : 'Switch back to Live Feed to follow the conversation and upcoming drops.'}
                 </p>
 

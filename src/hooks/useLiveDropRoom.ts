@@ -1995,7 +1995,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         );
       } catch (error) {
         if (error instanceof Error && error.message === 'WAITLIST_STALE') {
-          showFeedback('Waitlist updated—try again.', 'neutral');
+          showFeedback('Waitlist updated. Please try again.', 'neutral');
           return;
         }
         try {

@@ -96,7 +96,7 @@ export function TopBar({
             e.preventDefault();
             onGoHome();
           }}
-          aria-label="Aire — All drop groups"
+          aria-label="Aire, all drop groups"
           className="font-display text-xl sm:text-2xl font-medium tracking-tight text-zinc-900 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-zinc-900"
         >
           Aire

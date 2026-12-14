@@ -142,6 +142,11 @@ export function ProductDropCard({
   };
 
   const displayImageUrl = uploadedPhotoUrl || drop.imageUrl;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [displayImageUrl]);
+
   const isAvailable = drop.status === 'available';
   const isClaimedByMe =
     drop.status === 'claimed' && isSignedIn && drop.claimedById === clientId;
@@ -479,7 +484,7 @@ export function ProductDropCard({
                     ? holdStatus.state === 'confirmed'
                       ? `Confirmed. Mention Ref ${drop.claimCode} in chat for pickup or shipping.`
                       : holdStatus.state === 'expired'
-                        ? `Your hold expired—another buyer can claim this book now.`
+                        ? `Your hold expired. Another buyer can claim this book now.`
                         : holdStatus.state === 'active'
                           ? `Held for you (${holdStatus.formatted} left). Mention Ref ${drop.claimCode} in chat to confirm.`
                           : `Reserved for you. Mention Ref ${drop.claimCode} in chat to arrange pickup or shipping.`
@@ -490,7 +495,7 @@ export function ProductDropCard({
                           ? `You're #${myWaitlistPosition} of ${waitlist.length} in waitlist`
                           : `${waitlist.length} ${waitlist.length === 1 ? 'person' : 'people'} in waitlist`
                         : holdStatus.state === 'expired'
-                          ? 'Previous hold expired—open to claim now'
+                          ? 'Previous hold expired. Open to claim now.'
                           : `Held by ${drop.claimedBy}`}
                 </span>
 

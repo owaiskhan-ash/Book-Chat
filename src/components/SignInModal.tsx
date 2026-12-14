@@ -121,7 +121,7 @@ export function SignInModal({
           />
           <p className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-zinc-500">
             <Lock className="h-3 w-3 text-zinc-400 shrink-0" aria-hidden="true" />
-            <span>Kept private—saved to your profile after Google sign-in</span>
+            <span>Kept private. Saved to your profile after Google sign-in.</span>
           </p>
         </div>
 

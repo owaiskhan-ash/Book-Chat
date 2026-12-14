@@ -998,7 +998,7 @@ export function buildWhatsAppCartMessage(params: {
     const refPart = item.claimCode ? ` · Ref ${item.claimCode}` : '';
     const statePart = item.claimConfirmed ? ' (Confirmed)' : '';
     lines.push(
-      `${index + 1}. ${item.title}${authorPart} — ${formatPrice(item.price, item.currency)}${refPart}${statePart}`
+      `${index + 1}. ${item.title}${authorPart} - ${formatPrice(item.price, item.currency)}${refPart}${statePart}`
     );
   });
 

@@ -33,7 +33,7 @@
         },
         "isActive": {
           "type": "boolean",
-          "description": "Whether the live room is open for signed-in buyers."
+          "description": "Whether the live room is open for public browsing and signed-in buyers."
         },
         "ownerId": {
           "type": "string",
@@ -57,7 +57,7 @@
     },
     "ProductDrop": {
       "title": "ProductDrop",
-      "description": "A live product posted by an admin that can be atomically claimed by the first buyer.",
+      "description": "A live book or item posted by an admin that can be atomically claimed by the first buyer, with optional hold timer and waitlist support.",
       "type": "object",
       "properties": {
         "roomId": {
@@ -69,31 +69,58 @@
         },
         "title": {
           "type": "string",
-          "description": "Product title.",
+          "description": "Book or product title.",
           "minLength": 1,
           "maxLength": 80
         },
+        "author": {
+          "type": "string",
+          "description": "Optional book author.",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "condition": {
+          "type": "string",
+          "description": "Optional book condition.",
+          "enum": ["", "New", "Like New", "Good", "Fair"]
+        },
         "price": {
           "type": "number",
-          "description": "Unit price in USD (greater than 0 and up to 1000000)."
+          "description": "Unit price (greater than 0 and up to 1000000)."
         },
         "currency": {
           "type": "string",
           "description": "ISO currency code.",
-          "enum": ["USD"]
+          "enum": ["USD", "INR", "EUR", "GBP", "SGD", "AUD", "CAD"]
         },
         "note": {
           "type": "string",
-          "description": "Optional short description of the product.",
+          "description": "Optional short description of the book or pickup details.",
           "minLength": 0,
           "maxLength": 240
         },
         "imageUrl": {
           "type": "string",
-          "description": "Optional HTTPS image URL for the product photo.",
+          "description": "Optional HTTPS image URL for the photo.",
           "minLength": 0,
           "maxLength": 500,
           "pattern": "^(|https://.+)$"
+        },
+        "photoId": {
+          "type": "string",
+          "description": "Optional ID of an uploaded photo in the room's photos subcollection.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "holdMinutes": {
+          "type": "number",
+          "description": "Reservation hold timer duration in minutes (0 disables timer).",
+          "enum": [0, 10, 15, 30, 60]
+        },
+        "claimConfirmed": {
+          "type": "boolean",
+          "description": "Whether the admin has confirmed payment/finalized the claim."
         },
         "postedBy": {
           "type": "string",
@@ -110,12 +137,12 @@
         },
         "status": {
           "type": "string",
-          "description": "Availability state of the product.",
+          "description": "Availability state of the book.",
           "enum": ["available", "claimed"]
         },
         "claimedBy": {
           "type": "string",
-          "description": "Display name of the first buyer who claimed the drop (empty when available).",
+          "description": "Display name of the buyer who claimed the drop (empty when available).",
           "minLength": 0,
           "maxLength": 32
         },
@@ -136,7 +163,7 @@
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when product was dropped."
+          "description": "Server timestamp when book was dropped."
         },
         "updatedAt": {
           "type": "string",
@@ -146,7 +173,7 @@
         "claimedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the product was claimed."
+          "description": "Server timestamp when the book was claimed."
         }
       },
       "required": [
@@ -165,6 +192,80 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DropPhoto": {
+      "title": "DropPhoto",
+      "description": "Immutable compressed photo uploaded by an admin, stored separately from frequently updated drop documents.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadedById": {
+          "type": "string",
+          "description": "UID of the admin who uploaded the photo.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed JPEG/WebP/PNG data URI capped at 180KB.",
+          "minLength": 30,
+          "maxLength": 180000,
+          "pattern": "^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when photo was uploaded."
+        }
+      },
+      "required": ["roomId", "uploadedById", "dataUrl", "createdAt"]
+    },
+    "WaitlistEntry": {
+      "title": "WaitlistEntry",
+      "description": "A buyer waiting in line for a claimed book drop, keyed by {dropId}_{userId}.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dropId": {
+          "type": "string",
+          "description": "Target drop ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "description": "UID of the waitlisted buyer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buyerName": {
+          "type": "string",
+          "description": "Public display name of the waitlisted buyer.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp determining FIFO waitlist order."
+        }
+      },
+      "required": ["roomId", "dropId", "userId", "buyerName", "createdAt"]
     },
     "ChatMessage": {
       "title": "ChatMessage",
@@ -222,7 +323,15 @@
     },
     "/rooms/{roomId}/drops/{dropId}": {
       "schema": { "$ref": "#/entities/ProductDrop" },
-      "description": "Live product drops inside a room with atomic first-buyer claims."
+      "description": "Live book/product drops inside a room with atomic first-buyer claims and hold timers."
+    },
+    "/rooms/{roomId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/DropPhoto" },
+      "description": "Immutable compressed uploaded book photos stored separately from drop documents."
+    },
+    "/rooms/{roomId}/waitlist/{entryId}": {
+      "schema": { "$ref": "#/entities/WaitlistEntry" },
+      "description": "FIFO waitlist queue entries for claimed drops."
     },
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },

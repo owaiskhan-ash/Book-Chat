@@ -5,12 +5,14 @@ interface TopBarProps {
   onFilterChange: (filter: FeedFilter) => void;
   availableCount: number;
   claimedCount: number;
+  isSignedIn: boolean;
   isRoomAdmin: boolean;
   activeRole: UserRole;
   buyerName: string;
   onOpenDropModal: () => void;
   onReturnToAdmin: () => void;
   onFocusName: () => void;
+  onOpenSignIn: () => void;
 }
 
 export function TopBar({
@@ -18,12 +20,14 @@ export function TopBar({
   onFilterChange,
   availableCount,
   claimedCount,
+  isSignedIn,
   isRoomAdmin,
   activeRole,
   buyerName,
   onOpenDropModal,
   onReturnToAdmin,
   onFocusName,
+  onOpenSignIn,
 }: TopBarProps) {
   const navItems: {
     id: FeedFilter;
@@ -37,6 +41,10 @@ export function TopBar({
   ];
 
   const handlePrimaryAction = () => {
+    if (!isSignedIn) {
+      onOpenSignIn();
+      return;
+    }
     if (activeRole === 'admin') {
       onOpenDropModal();
       return;
@@ -48,17 +56,19 @@ export function TopBar({
     onFocusName();
   };
 
-  const primaryLabel =
-    activeRole === 'admin'
-      ? 'Drop Product'
+  const primaryLabel = !isSignedIn
+    ? 'Sign In'
+    : activeRole === 'admin'
+      ? 'Drop Book'
       : isRoomAdmin
         ? 'Back to Admin'
         : buyerName.trim()
           ? buyerName.trim()
           : 'Set Name';
 
-  const mobilePrimaryLabel =
-    activeRole === 'admin'
+  const mobilePrimaryLabel = !isSignedIn
+    ? 'Sign In'
+    : activeRole === 'admin'
       ? 'Drop'
       : isRoomAdmin
         ? 'Admin'
@@ -123,7 +133,7 @@ export function TopBar({
           <button
             type="button"
             onClick={handlePrimaryAction}
-            className="min-h-10 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 max-w-[100px] sm:max-w-[150px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            className="min-h-10 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 max-w-[104px] sm:max-w-[150px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             <span className="sm:hidden">{mobilePrimaryLabel}</span>
             <span className="hidden sm:inline">{primaryLabel}</span>

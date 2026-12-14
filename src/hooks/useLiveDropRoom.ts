@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
@@ -33,19 +34,62 @@ import {
 } from '../firebase';
 import {
   generateClaimCode,
+  getDropWaitlist,
+  isSupportedCurrency,
+  isValidBookCondition,
+  isValidHoldMinutes,
   mergeLiveFeed,
+  PHOTO_DATA_URL_PATTERN,
+  MAX_PHOTO_DATA_URL_LENGTH,
   sanitizeDisplayName,
   validateChatInput,
   validateDropInput,
+  type BookCondition,
   type ChatMessageItem,
+  type CurrencyCode,
+  type HoldMinutes,
   type ProductDropItem,
   type UserRole,
+  type WaitlistEntryItem,
 } from '../shared/dropEngine';
 
 export interface FeedbackBanner {
   id: string;
   tone: 'neutral' | 'success' | 'error';
   message: string;
+}
+
+export interface BookDropPayload {
+  title: string;
+  author?: string;
+  condition?: BookCondition;
+  price: string;
+  currency: CurrencyCode;
+  note: string;
+  imageUrl?: string;
+  photoDataUrl?: string | null;
+  removeExistingPhoto?: boolean;
+  holdMinutes: HoldMinutes;
+}
+
+const CURRENCY_STORAGE_KEY = 'aire_preferred_currency';
+
+function loadPreferredCurrency(): CurrencyCode {
+  try {
+    const saved = window.localStorage.getItem(CURRENCY_STORAGE_KEY);
+    if (isSupportedCurrency(saved)) return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return 'USD';
+}
+
+function savePreferredCurrency(currency: CurrencyCode): void {
+  try {
+    window.localStorage.setItem(CURRENCY_STORAGE_KEY, currency);
+  } catch {
+    // ignore storage access issues
+  }
 }
 
 function isBuyerInviteUrl(): boolean {
@@ -84,26 +128,36 @@ export function useLiveDropRoom() {
   const [user, setUser] = useState<User | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [signInModalOpen, setSignInModalOpen] = useState(false);
+  const [authPromptReason, setAuthPromptReason] = useState<string | null>(null);
 
   const [isRoomAdmin, setIsRoomAdmin] = useState(false);
   const [activeRole, setActiveRole] = useState<UserRole>('buyer');
   const [adminName, setAdminName] = useState('Host');
   const [buyerName, setBuyerName] = useState('');
+  const [preferredCurrency, setPreferredCurrency] = useState<CurrencyCode>(() =>
+    loadPreferredCurrency()
+  );
 
   const [roomActive, setRoomActive] = useState(false);
   const [roomChecked, setRoomChecked] = useState(false);
   const [drops, setDrops] = useState<ProductDropItem[]>([]);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
+  const [waitlist, setWaitlist] = useState<WaitlistEntryItem[]>([]);
+  const [photoCache, setPhotoCache] = useState<Record<string, string>>({});
   const [dropsLoaded, setDropsLoaded] = useState(false);
   const [messagesLoaded, setMessagesLoaded] = useState(false);
 
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [claimingDropId, setClaimingDropId] = useState<string | null>(null);
+  const [removingDropId, setRemovingDropId] = useState<string | null>(null);
+  const [waitlistBusyDropId, setWaitlistBusyDropId] = useState<string | null>(null);
+  const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const feedbackTimerRef = useRef<number | null>(null);
+  const fetchedPhotoIdsRef = useRef<Set<string>>(new Set());
 
-  // Re-throw structured Firestore errors during render so ErrorBoundary catches them cleanly
   if (fatalError) {
     throw fatalError;
   }
@@ -129,16 +183,23 @@ export function useLiveDropRoom() {
     };
   }, []);
 
-  // Auth Readiness Gate
+  const openSignInModal = useCallback((reason?: string) => {
+    setAuthError(null);
+    setAuthPromptReason(reason ?? null);
+    setSignInModalOpen(true);
+  }, []);
+
+  const closeSignInModal = useCallback(() => {
+    if (signingIn) return;
+    setSignInModalOpen(false);
+    setAuthPromptReason(null);
+    setAuthError(null);
+  }, [signingIn]);
+
+  // Auth Readiness Gate (supports guest browsing without blocking)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
-      setRoomChecked(false);
-      setRoomActive(false);
-      setDrops([]);
-      setMessages([]);
-      setDropsLoaded(false);
-      setMessagesLoaded(false);
 
       if (!nextUser) {
         setIsRoomAdmin(false);
@@ -146,6 +207,10 @@ export function useLiveDropRoom() {
         setAuthReady(true);
         return;
       }
+
+      setSignInModalOpen(false);
+      setAuthPromptReason(null);
+      setAuthError(null);
 
       const defaultName = sanitizeDisplayName(
         nextUser.displayName ?? '',
@@ -186,10 +251,10 @@ export function useLiveDropRoom() {
     return unsubscribe;
   }, [isBuyerInvite]);
 
-  // Verify or initialize parent /rooms/live document once authenticated
+  // Verify or initialize parent /rooms/live document (works for guests & signed-in users)
   useEffect(() => {
-    const uid = user?.uid;
-    if (!authReady || !uid) return;
+    if (!authReady) return;
+    const uid = user?.uid ?? null;
 
     let cancelled = false;
     const roomPath = `rooms/${LIVE_ROOM_ID}`;
@@ -207,7 +272,7 @@ export function useLiveDropRoom() {
           return;
         }
 
-        if (isRoomAdmin) {
+        if (uid && isRoomAdmin) {
           await setDoc(roomRef, {
             title: 'Aire Live Drop',
             isActive: true,
@@ -226,7 +291,7 @@ export function useLiveDropRoom() {
       } catch (error) {
         if (!cancelled) {
           try {
-            handleFirestoreError(error, OperationType.WRITE, roomPath);
+            handleFirestoreError(error, OperationType.GET, roomPath);
           } catch (wrapped) {
             setFatalError(wrapped as Error);
           }
@@ -240,13 +305,13 @@ export function useLiveDropRoom() {
     };
   }, [authReady, isRoomAdmin, user?.uid]);
 
-  // Bounded live listeners for drops and messages (strictly gated on authReady, user, and roomActive)
+  // Bounded live listeners for drops, messages, and waitlist (open for guest browsing too)
   useEffect(() => {
-    const uid = user?.uid;
-    if (!authReady || !uid || !roomActive) return;
+    if (!authReady || !roomActive) return;
 
     const dropsPath = `rooms/${LIVE_ROOM_ID}/drops`;
     const messagesPath = `rooms/${LIVE_ROOM_ID}/messages`;
+    const waitlistPath = `rooms/${LIVE_ROOM_ID}/waitlist`;
 
     const dropsQuery = query(
       collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
@@ -260,6 +325,12 @@ export function useLiveDropRoom() {
       limit(100)
     );
 
+    const waitlistQuery = query(
+      collection(db, 'rooms', LIVE_ROOM_ID, 'waitlist'),
+      where('roomId', '==', LIVE_ROOM_ID),
+      limit(200)
+    );
+
     const unsubDrops = onSnapshot(
       dropsQuery,
       (snapshot) => {
@@ -267,17 +338,39 @@ export function useLiveDropRoom() {
         const parsed: ProductDropItem[] = snapshot.docs.map((d) => {
           const data = d.data();
           const status = data.status === 'claimed' ? 'claimed' : 'available';
+          const currency: CurrencyCode = isSupportedCurrency(data.currency)
+            ? data.currency
+            : 'USD';
+          const condition: BookCondition | undefined =
+            isValidBookCondition(data.condition) && data.condition.length > 0
+              ? data.condition
+              : undefined;
+          const holdMinutes: HoldMinutes = isValidHoldMinutes(data.holdMinutes)
+            ? data.holdMinutes
+            : 0;
+
           return {
             id: d.id,
             kind: 'product',
             title: String(data.title ?? ''),
+            author:
+              typeof data.author === 'string' && data.author.trim().length > 0
+                ? data.author.trim()
+                : undefined,
+            condition,
             price: Number(data.price ?? 0),
-            currency: String(data.currency ?? 'USD'),
+            currency,
             note: String(data.note ?? ''),
             imageUrl:
               typeof data.imageUrl === 'string' && data.imageUrl.length > 0
                 ? data.imageUrl
                 : undefined,
+            photoId:
+              typeof data.photoId === 'string' && data.photoId.length > 0
+                ? data.photoId
+                : undefined,
+            holdMinutes,
+            claimConfirmed: Boolean(data.claimConfirmed),
             postedBy: String(data.postedBy ?? 'Host'),
             postedById:
               typeof data.postedById === 'string' ? data.postedById : undefined,
@@ -341,11 +434,74 @@ export function useLiveDropRoom() {
       }
     );
 
+    const unsubWaitlist = onSnapshot(
+      waitlistQuery,
+      (snapshot) => {
+        const now = Date.now();
+        const parsed: WaitlistEntryItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            dropId: String(data.dropId ?? ''),
+            userId: String(data.userId ?? ''),
+            buyerName: String(data.buyerName ?? 'Guest'),
+            createdAt: toMillis(data.createdAt, now),
+          };
+        });
+        setWaitlist(parsed);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, waitlistPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    );
+
     return () => {
       unsubDrops();
       unsubMessages();
+      unsubWaitlist();
     };
-  }, [authReady, roomActive, user?.uid]);
+  }, [authReady, roomActive]);
+
+  // On-demand single-read fetch for uploaded book photos (cached in memory; no per-item listeners)
+  useEffect(() => {
+    if (!roomActive) return;
+    const missingPhotoIds = drops
+      .map((d) => d.photoId)
+      .filter(
+        (id): id is string =>
+          typeof id === 'string' &&
+          id.length > 0 &&
+          !fetchedPhotoIdsRef.current.has(id)
+      );
+
+    if (missingPhotoIds.length === 0) return;
+
+    let cancelled = false;
+    for (const photoId of missingPhotoIds) {
+      fetchedPhotoIdsRef.current.add(photoId);
+      getDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId))
+        .then((snap) => {
+          if (cancelled || !snap.exists()) return;
+          const dataUrl = snap.data().dataUrl;
+          if (typeof dataUrl === 'string' && dataUrl.length > 0) {
+            setPhotoCache((prev) =>
+              prev[photoId] === dataUrl ? prev : { ...prev, [photoId]: dataUrl }
+            );
+          }
+        })
+        .catch(() => {
+          fetchedPhotoIdsRef.current.delete(photoId);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [drops, roomActive]);
 
   const items = useMemo(
     () => mergeLiveFeed(drops, messages),
@@ -373,6 +529,7 @@ export function useLiveDropRoom() {
   const handleSignOut = useCallback(async () => {
     try {
       await signOut(auth);
+      showFeedback('Signed out. You are now browsing as a guest.', 'neutral');
     } catch (error) {
       showFeedback(
         error instanceof Error ? error.message : 'Could not sign out.',
@@ -405,7 +562,8 @@ export function useLiveDropRoom() {
   const sendChat = useCallback(
     async (text: string): Promise<{ ok: true } | { ok: false; error: string }> => {
       if (!user) {
-        return { ok: false, error: 'Sign in to send a message.' };
+        openSignInModal('Sign in with Google to send messages in chat.');
+        return { ok: false, error: 'Sign in with Google to chat.' };
       }
       if (!roomActive) {
         return { ok: false, error: 'The live room is not open yet.' };
@@ -444,18 +602,67 @@ export function useLiveDropRoom() {
         return { ok: false, error: 'Could not send message.' };
       }
     },
-    [activeRole, adminName, buyerName, isRoomAdmin, roomActive, user]
+    [activeRole, adminName, buyerName, isRoomAdmin, openSignInModal, roomActive, user]
+  );
+
+  const deleteMessage = useCallback(
+    async (messageId: string) => {
+      if (!user) return;
+      const messagePath = `rooms/${LIVE_ROOM_ID}/messages/${messageId}`;
+      setDeletingMessageId(messageId);
+      try {
+        await deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'messages', messageId));
+        showFeedback('Message removed.', 'neutral');
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, messagePath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      } finally {
+        setDeletingMessageId((curr) => (curr === messageId ? null : curr));
+      }
+    },
+    [showFeedback, user]
+  );
+
+  const uploadPhotoDoc = useCallback(
+    async (dataUrl: string): Promise<string> => {
+      if (!user || !isRoomAdmin) {
+        throw new Error('Only the room admin can upload photos.');
+      }
+      if (
+        dataUrl.length > MAX_PHOTO_DATA_URL_LENGTH ||
+        !PHOTO_DATA_URL_PATTERN.test(dataUrl)
+      ) {
+        throw new Error('Photo is invalid or too large.');
+      }
+
+      const photoId = createDocId('photo');
+      const photoPath = `rooms/${LIVE_ROOM_ID}/photos/${photoId}`;
+      try {
+        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId), {
+          roomId: LIVE_ROOM_ID,
+          uploadedById: user.uid,
+          dataUrl,
+          createdAt: serverTimestamp(),
+        });
+        fetchedPhotoIdsRef.current.add(photoId);
+        setPhotoCache((prev) => ({ ...prev, [photoId]: dataUrl }));
+        return photoId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, photoPath);
+      }
+    },
+    [isRoomAdmin, user]
   );
 
   const dropProduct = useCallback(
-    async (input: {
-      title: string;
-      price: string;
-      note: string;
-      imageUrl?: string;
-    }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    async (
+      input: BookDropPayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
       if (!user || !isRoomAdmin) {
-        return { ok: false, error: 'Only the room admin can post live products.' };
+        return { ok: false, error: 'Only the room admin can post live books.' };
       }
       if (!roomActive) {
         return { ok: false, error: 'The live room is still initializing.' };
@@ -463,12 +670,31 @@ export function useLiveDropRoom() {
 
       const check = validateDropInput({
         title: input.title,
+        author: input.author,
+        condition: input.condition,
         price: input.price,
+        currency: input.currency,
         note: input.note,
         imageUrl: input.imageUrl,
+        holdMinutes: input.holdMinutes,
       });
       if (!check.valid) {
         return { ok: false, error: check.error };
+      }
+
+      setPreferredCurrency(check.currency);
+      savePreferredCurrency(check.currency);
+
+      let photoId = '';
+      if (input.photoDataUrl) {
+        try {
+          photoId = await uploadPhotoDoc(input.photoDataUrl);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload photo.',
+          };
+        }
       }
 
       const dropId = createDocId('drop');
@@ -479,10 +705,15 @@ export function useLiveDropRoom() {
         await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
           roomId: LIVE_ROOM_ID,
           title: check.title,
+          author: check.author,
+          condition: check.condition,
           price: check.price,
-          currency: 'USD',
+          currency: check.currency,
           note: check.note,
-          imageUrl: check.imageUrl,
+          imageUrl: photoId ? '' : check.imageUrl,
+          photoId,
+          holdMinutes: check.holdMinutes,
+          claimConfirmed: false,
           postedBy,
           postedById: user.uid,
           status: 'available',
@@ -500,10 +731,96 @@ export function useLiveDropRoom() {
         } catch (wrapped) {
           setFatalError(wrapped as Error);
         }
-        return { ok: false, error: 'Could not post live product.' };
+        return { ok: false, error: 'Could not post book.' };
       }
     },
-    [adminName, isRoomAdmin, roomActive, showFeedback, user]
+    [adminName, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
+  );
+
+  const editProduct = useCallback(
+    async (
+      drop: ProductDropItem,
+      input: BookDropPayload
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!user || !isRoomAdmin) {
+        return { ok: false, error: 'Only the room admin can edit listings.' };
+      }
+
+      const check = validateDropInput({
+        title: input.title,
+        author: input.author,
+        condition: input.condition,
+        price: input.price,
+        currency: input.currency,
+        note: input.note,
+        imageUrl: input.imageUrl,
+        holdMinutes: input.holdMinutes,
+      });
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      setPreferredCurrency(check.currency);
+      savePreferredCurrency(check.currency);
+
+      let nextPhotoId = drop.photoId ?? '';
+      let nextImageUrl = check.imageUrl;
+      let oldPhotoToDelete: string | null = null;
+
+      if (input.photoDataUrl) {
+        try {
+          const uploadedId = await uploadPhotoDoc(input.photoDataUrl);
+          if (drop.photoId) {
+            oldPhotoToDelete = drop.photoId;
+          }
+          nextPhotoId = uploadedId;
+          nextImageUrl = '';
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload photo.',
+          };
+        }
+      } else if (input.removeExistingPhoto || (check.imageUrl && drop.photoId)) {
+        if (drop.photoId) {
+          oldPhotoToDelete = drop.photoId;
+        }
+        nextPhotoId = '';
+      }
+
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      try {
+        await updateDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id), {
+          title: check.title,
+          author: check.author,
+          condition: check.condition,
+          price: check.price,
+          currency: check.currency,
+          note: check.note,
+          imageUrl: nextImageUrl,
+          photoId: nextPhotoId,
+          holdMinutes: check.holdMinutes,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (oldPhotoToDelete) {
+          deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', oldPhotoToDelete)).catch(
+            () => undefined
+          );
+        }
+
+        showFeedback(`Updated "${check.title}".`, 'neutral');
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not save changes.' };
+      }
+    },
+    [isRoomAdmin, showFeedback, uploadPhotoDoc, user]
   );
 
   const claimProduct = useCallback(
@@ -512,7 +829,7 @@ export function useLiveDropRoom() {
       explicitBuyerName?: string
     ): Promise<boolean> => {
       if (!user) {
-        showFeedback('Sign in to claim this piece.', 'error');
+        openSignInModal(`Sign in with Google to claim "${drop.title}".`);
         return false;
       }
 
@@ -521,7 +838,7 @@ export function useLiveDropRoom() {
         .trim()
         .slice(0, 32);
       if (!safeName) {
-        showFeedback('Enter your name to claim this piece.', 'error');
+        showFeedback('Enter your name to claim this book.', 'error');
         return false;
       }
 
@@ -532,29 +849,65 @@ export function useLiveDropRoom() {
       setClaimingDropId(drop.id);
       const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
       const dropRef = doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id);
+      const myWaitlistRef = doc(
+        db,
+        'rooms',
+        LIVE_ROOM_ID,
+        'waitlist',
+        `${drop.id}_${user.uid}`
+      );
       const claimCode = generateClaimCode();
 
       try {
         await runTransaction(db, async (tx) => {
-          const snap = await tx.get(dropRef);
+          const [snap, waitlistSnap] = await Promise.all([
+            tx.get(dropRef),
+            tx.get(myWaitlistRef),
+          ]);
           if (!snap.exists()) {
             throw new Error('DROP_NOT_FOUND');
           }
           const data = snap.data();
-          if (data.status !== 'available') {
+          const isAvailable = data.status === 'available';
+          const holdMinutes = Number(data.holdMinutes ?? 0);
+          const claimedAtMs = toMillis(data.claimedAt, 0);
+          const isExpiredTakeover =
+            data.status === 'claimed' &&
+            data.claimConfirmed !== true &&
+            holdMinutes > 0 &&
+            claimedAtMs > 0 &&
+            Date.now() > claimedAtMs + holdMinutes * 60_000;
+
+          if (!isAvailable && !isExpiredTakeover) {
             throw new Error(
               `ALREADY_CLAIMED:${String(data.claimedBy || 'another buyer')}`
             );
           }
 
-          tx.update(dropRef, {
-            status: 'claimed',
-            claimedBy: safeName,
-            claimedById: user.uid,
-            claimCode,
-            claimedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          if (isAvailable) {
+            tx.update(dropRef, {
+              status: 'claimed',
+              claimedBy: safeName,
+              claimedById: user.uid,
+              claimCode,
+              claimedAt: serverTimestamp(),
+              claimConfirmed: false,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(dropRef, {
+              claimedBy: safeName,
+              claimedById: user.uid,
+              claimCode,
+              claimedAt: serverTimestamp(),
+              claimConfirmed: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (waitlistSnap.exists()) {
+            tx.delete(myWaitlistRef);
+          }
         });
 
         showFeedback(`You claimed ${drop.title} (${claimCode}).`, 'success');
@@ -562,7 +915,7 @@ export function useLiveDropRoom() {
       } catch (error) {
         if (error instanceof Error) {
           if (error.message === 'DROP_NOT_FOUND') {
-            showFeedback('This piece is no longer in the room.', 'error');
+            showFeedback('This book is no longer in the room.', 'error');
             return false;
           }
           if (error.message.startsWith('ALREADY_CLAIMED:')) {
@@ -581,7 +934,156 @@ export function useLiveDropRoom() {
         setClaimingDropId((current) => (current === drop.id ? null : current));
       }
     },
-    [buyerName, showFeedback, user]
+    [buyerName, openSignInModal, showFeedback, user]
+  );
+
+  const confirmSale = useCallback(
+    async (drop: ProductDropItem) => {
+      if (!user || !isRoomAdmin) return;
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      try {
+        const dropWaitlist = getDropWaitlist(waitlist, drop.id);
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id), {
+          claimConfirmed: true,
+          updatedAt: serverTimestamp(),
+        });
+        for (const entry of dropWaitlist) {
+          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entry.id));
+        }
+        await batch.commit();
+        showFeedback(`Confirmed sale of "${drop.title}" to ${drop.claimedBy}.`, 'success');
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      }
+    },
+    [isRoomAdmin, showFeedback, user, waitlist]
+  );
+
+  const joinWaitlist = useCallback(
+    async (drop: ProductDropItem, explicitBuyerName?: string): Promise<boolean> => {
+      if (!user) {
+        openSignInModal(`Sign in with Google to join the waitlist for "${drop.title}".`);
+        return false;
+      }
+
+      const safeName = (explicitBuyerName ?? buyerName)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 32);
+      if (!safeName) {
+        showFeedback('Enter your name to join the waitlist.', 'error');
+        return false;
+      }
+      if (explicitBuyerName && safeName !== buyerName) {
+        setBuyerName(safeName);
+      }
+
+      const entryId = `${drop.id}_${user.uid}`;
+      const entryPath = `rooms/${LIVE_ROOM_ID}/waitlist/${entryId}`;
+      setWaitlistBusyDropId(drop.id);
+      try {
+        await setDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entryId), {
+          roomId: LIVE_ROOM_ID,
+          dropId: drop.id,
+          userId: user.uid,
+          buyerName: safeName,
+          createdAt: serverTimestamp(),
+        });
+        showFeedback(`Joined the waitlist for "${drop.title}".`, 'neutral');
+        return true;
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.CREATE, entryPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return false;
+      } finally {
+        setWaitlistBusyDropId((curr) => (curr === drop.id ? null : curr));
+      }
+    },
+    [buyerName, openSignInModal, showFeedback, user]
+  );
+
+  const leaveWaitlist = useCallback(
+    async (dropId: string) => {
+      if (!user) return;
+      const entryId = `${dropId}_${user.uid}`;
+      const entryPath = `rooms/${LIVE_ROOM_ID}/waitlist/${entryId}`;
+      setWaitlistBusyDropId(dropId);
+      try {
+        await deleteDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entryId));
+        showFeedback('Left the waitlist.', 'neutral');
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, entryPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      } finally {
+        setWaitlistBusyDropId((curr) => (curr === dropId ? null : curr));
+      }
+    },
+    [showFeedback, user]
+  );
+
+  const promoteWaitlistNext = useCallback(
+    async (drop: ProductDropItem) => {
+      if (!user || !isRoomAdmin) return;
+      const queue = getDropWaitlist(waitlist, drop.id);
+      const nextBuyer = queue[0];
+      if (!nextBuyer) return;
+
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${drop.id}`;
+      const dropRef = doc(db, 'rooms', LIVE_ROOM_ID, 'drops', drop.id);
+      const entryRef = doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', nextBuyer.id);
+      const claimCode = generateClaimCode();
+
+      setWaitlistBusyDropId(drop.id);
+      try {
+        await runTransaction(db, async (tx) => {
+          const [dropSnap, entrySnap] = await Promise.all([
+            tx.get(dropRef),
+            tx.get(entryRef),
+          ]);
+          if (!dropSnap.exists() || !entrySnap.exists()) {
+            throw new Error('WAITLIST_STALE');
+          }
+          tx.update(dropRef, {
+            status: 'claimed',
+            claimedBy: nextBuyer.buyerName,
+            claimedById: nextBuyer.userId,
+            claimCode,
+            claimedAt: serverTimestamp(),
+            claimConfirmed: false,
+            updatedAt: serverTimestamp(),
+          });
+          tx.delete(entryRef);
+        });
+        showFeedback(
+          `Passed "${drop.title}" to ${nextBuyer.buyerName} (${claimCode}).`,
+          'success'
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message === 'WAITLIST_STALE') {
+          showFeedback('Waitlist updated—try again.', 'neutral');
+          return;
+        }
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      } finally {
+        setWaitlistBusyDropId((curr) => (curr === drop.id ? null : curr));
+      }
+    },
+    [isRoomAdmin, showFeedback, user, waitlist]
   );
 
   const relistProduct = useCallback(
@@ -591,13 +1093,14 @@ export function useLiveDropRoom() {
       try {
         await updateDoc(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId), {
           status: 'available',
+          claimConfirmed: false,
           claimedBy: '',
           claimedById: '',
           claimCode: '',
           claimedAt: deleteField(),
           updatedAt: serverTimestamp(),
         });
-        showFeedback('Piece relisted as available.', 'neutral');
+        showFeedback('Book relisted as available.', 'neutral');
       } catch (error) {
         try {
           handleFirestoreError(error, OperationType.UPDATE, dropPath);
@@ -609,11 +1112,44 @@ export function useLiveDropRoom() {
     [isRoomAdmin, showFeedback, user]
   );
 
+  const removeProduct = useCallback(
+    async (dropId: string, dropTitle?: string, photoId?: string) => {
+      if (!user || !isRoomAdmin) return;
+      const dropPath = `rooms/${LIVE_ROOM_ID}/drops/${dropId}`;
+      setRemovingDropId(dropId);
+      try {
+        const dropWaitlist = getDropWaitlist(waitlist, dropId);
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'drops', dropId));
+        if (photoId) {
+          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'photos', photoId));
+        }
+        for (const entry of dropWaitlist) {
+          batch.delete(doc(db, 'rooms', LIVE_ROOM_ID, 'waitlist', entry.id));
+        }
+        await batch.commit();
+        showFeedback(
+          dropTitle ? `Removed "${dropTitle}".` : 'Removed book from the room.',
+          'neutral'
+        );
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.DELETE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+      } finally {
+        setRemovingDropId((current) => (current === dropId ? null : current));
+      }
+    },
+    [isRoomAdmin, showFeedback, user, waitlist]
+  );
+
   const clearLiveRoom = useCallback(async () => {
     if (!user || !isRoomAdmin) return;
     const roomPath = `rooms/${LIVE_ROOM_ID}`;
     try {
-      const [dropsSnap, msgsSnap] = await Promise.all([
+      const [dropsSnap, msgsSnap, waitlistSnap, photosSnap] = await Promise.all([
         getDocs(
           query(
             collection(db, 'rooms', LIVE_ROOM_ID, 'drops'),
@@ -628,19 +1164,41 @@ export function useLiveDropRoom() {
             limit(200)
           )
         ),
+        getDocs(
+          query(
+            collection(db, 'rooms', LIVE_ROOM_ID, 'waitlist'),
+            where('roomId', '==', LIVE_ROOM_ID),
+            limit(200)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'rooms', LIVE_ROOM_ID, 'photos'),
+            where('roomId', '==', LIVE_ROOM_ID),
+            limit(200)
+          )
+        ),
       ]);
 
-      const allDocs = [...dropsSnap.docs, ...msgsSnap.docs];
+      const allDocs = [
+        ...dropsSnap.docs,
+        ...msgsSnap.docs,
+        ...waitlistSnap.docs,
+        ...photosSnap.docs,
+      ];
       if (allDocs.length === 0) {
         showFeedback('The live room is already clear.', 'neutral');
         return;
       }
 
-      const batch = writeBatch(db);
-      for (const d of allDocs) {
-        batch.delete(d.ref);
+      // Firestore batch limit is 500 writes
+      for (let i = 0; i < allDocs.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const d of allDocs.slice(i, i + 400)) {
+          batch.delete(d.ref);
+        }
+        await batch.commit();
       }
-      await batch.commit();
       showFeedback('Live room cleared for everyone.', 'neutral');
     } catch (error) {
       try {
@@ -653,7 +1211,8 @@ export function useLiveDropRoom() {
 
   const hasHydrated =
     authReady &&
-    (!user || (roomChecked && (!roomActive || (dropsLoaded && messagesLoaded))));
+    roomChecked &&
+    (!roomActive || (dropsLoaded && messagesLoaded));
 
   return {
     authReady,
@@ -661,26 +1220,44 @@ export function useLiveDropRoom() {
     isBuyerInvite,
     signingIn,
     authError,
+    signInModalOpen,
+    authPromptReason,
+    openSignInModal,
+    closeSignInModal,
     handleSignIn,
     handleSignOut,
     items,
+    drops,
+    waitlist,
+    photoCache,
     clientId: user?.uid ?? '',
     isRoomAdmin,
     activeRole,
     currentDisplayName,
     adminName,
     buyerName,
+    preferredCurrency,
     roomActive,
     hasHydrated,
     feedback,
     claimingDropId,
+    removingDropId,
+    waitlistBusyDropId,
+    deletingMessageId,
     dismissFeedback: () => setFeedback(null),
     updateDisplayName,
     switchViewRole,
     sendChat,
+    deleteMessage,
     dropProduct,
+    editProduct,
     claimProduct,
+    confirmSale,
+    joinWaitlist,
+    leaveWaitlist,
+    promoteWaitlistNext,
     relistProduct,
+    removeProduct,
     clearLiveRoom,
   };
 }

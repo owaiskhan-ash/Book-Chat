@@ -2,6 +2,38 @@ export type UserRole = 'admin' | 'buyer';
 
 export type FeedFilter = 'all' | 'available' | 'claimed';
 
+// Blueprint-synchronized enums & constants (verbatim from firebase-blueprint.json)
+export const SUPPORTED_CURRENCIES = [
+  'USD',
+  'INR',
+  'EUR',
+  'GBP',
+  'SGD',
+  'AUD',
+  'CAD',
+] as const;
+export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number];
+
+export const BOOK_CONDITIONS = ['', 'New', 'Like New', 'Good', 'Fair'] as const;
+export type BookCondition = (typeof BOOK_CONDITIONS)[number];
+
+export const HOLD_DURATION_OPTIONS = [0, 10, 15, 30, 60] as const;
+export type HoldMinutes = (typeof HOLD_DURATION_OPTIONS)[number];
+
+export const MAX_FEED_ITEMS = 200;
+export const MAX_TITLE_LENGTH = 80;
+export const MAX_AUTHOR_LENGTH = 80;
+export const MAX_NOTE_LENGTH = 240;
+export const MAX_IMAGE_URL_LENGTH = 500;
+export const MAX_PHOTO_DATA_URL_LENGTH = 180_000;
+export const MAX_MESSAGE_LENGTH = 500;
+export const MAX_NAME_LENGTH = 32;
+export const HTTPS_IMAGE_URL_PATTERN = /^https:\/\/.+$/;
+export const PHOTO_DATA_URL_PATTERN =
+  /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+export const CLAIM_CODE_PATTERN = /^AR-[0-9]{4}$/;
+export const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+
 export interface ChatMessageItem {
   id: string;
   kind: 'chat';
@@ -24,10 +56,15 @@ export interface ProductDropItem {
   id: string;
   kind: 'product';
   title: string;
+  author?: string;
+  condition?: BookCondition;
   price: number;
-  currency: string;
+  currency: CurrencyCode;
   note: string;
   imageUrl?: string;
+  photoId?: string;
+  holdMinutes: HoldMinutes;
+  claimConfirmed: boolean;
   postedBy: string;
   postedById?: string;
   createdAt: number;
@@ -38,6 +75,14 @@ export interface ProductDropItem {
   claimCode?: string;
 }
 
+export interface WaitlistEntryItem {
+  id: string;
+  dropId: string;
+  userId: string;
+  buyerName: string;
+  createdAt: number;
+}
+
 export type FeedItem = ChatMessageItem | ProductDropItem | SystemNoticeItem;
 
 export interface RoomState {
@@ -45,16 +90,32 @@ export interface RoomState {
   items: FeedItem[];
 }
 
-// Blueprint-synchronized constants (verbatim from firebase-blueprint.json)
-export const MAX_FEED_ITEMS = 200;
-export const MAX_TITLE_LENGTH = 80;
-export const MAX_NOTE_LENGTH = 240;
-export const MAX_IMAGE_URL_LENGTH = 500;
-export const MAX_MESSAGE_LENGTH = 500;
-export const MAX_NAME_LENGTH = 32;
-export const HTTPS_IMAGE_URL_PATTERN = /^https:\/\/.+$/;
-export const CLAIM_CODE_PATTERN = /^AR-[0-9]{4}$/;
-export const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+export type HoldStatus =
+  | { state: 'none' }
+  | { state: 'confirmed' }
+  | { state: 'active'; remainingMs: number; formatted: string }
+  | { state: 'expired'; remainingMs: 0; formatted: '0:00' };
+
+export function isSupportedCurrency(value: unknown): value is CurrencyCode {
+  return (
+    typeof value === 'string' &&
+    (SUPPORTED_CURRENCIES as readonly string[]).includes(value)
+  );
+}
+
+export function isValidBookCondition(value: unknown): value is BookCondition {
+  return (
+    typeof value === 'string' &&
+    (BOOK_CONDITIONS as readonly string[]).includes(value)
+  );
+}
+
+export function isValidHoldMinutes(value: unknown): value is HoldMinutes {
+  return (
+    typeof value === 'number' &&
+    (HOLD_DURATION_OPTIONS as readonly number[]).includes(value)
+  );
+}
 
 export function sanitizeDisplayName(raw: string, fallback = 'Guest'): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
@@ -79,27 +140,67 @@ export function validateChatInput(
 
 export function validateDropInput(input: {
   title: string;
+  author?: string;
+  condition?: string;
   price: string | number;
+  currency?: string;
   note?: string;
   imageUrl?: string;
+  holdMinutes?: number;
 }):
-  | { valid: true; title: string; price: number; note: string; imageUrl: string }
+  | {
+      valid: true;
+      title: string;
+      author: string;
+      condition: BookCondition;
+      price: number;
+      currency: CurrencyCode;
+      note: string;
+      imageUrl: string;
+      holdMinutes: HoldMinutes;
+    }
   | { valid: false; error: string } {
   const title = input.title.replace(/\s+/g, ' ').trim();
   if (!title) {
-    return { valid: false, error: 'Enter a product title.' };
+    return { valid: false, error: 'Enter a book title.' };
   }
   if (title.length > MAX_TITLE_LENGTH) {
     return {
       valid: false,
-      error: `Product title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
+      error: `Title must be ${MAX_TITLE_LENGTH} characters or fewer.`,
     };
+  }
+
+  const author = (input.author ?? '').replace(/\s+/g, ' ').trim();
+  if (author.length > MAX_AUTHOR_LENGTH) {
+    return {
+      valid: false,
+      error: `Author must be ${MAX_AUTHOR_LENGTH} characters or fewer.`,
+    };
+  }
+
+  const rawCondition = (input.condition ?? '').trim();
+  if (!isValidBookCondition(rawCondition)) {
+    return { valid: false, error: 'Select a valid book condition.' };
+  }
+
+  const rawCurrency = (input.currency ?? 'USD').trim().toUpperCase();
+  if (!isSupportedCurrency(rawCurrency)) {
+    return { valid: false, error: 'Select a supported currency.' };
+  }
+
+  const rawHold = input.holdMinutes ?? 15;
+  if (!isValidHoldMinutes(rawHold)) {
+    return { valid: false, error: 'Select a valid hold duration.' };
   }
 
   const cleanedPriceStr =
     typeof input.price === 'number'
       ? String(input.price)
-      : String(input.price).trim().replace(/^\$\s*/, '').replace(/,/g, '');
+      : String(input.price)
+          .trim()
+          .replace(/^(?:US\$|S\$|A\$|C\$|[$₹€£])\s*/i, '')
+          .replace(/,/g, '');
 
   const parsedPrice =
     cleanedPriceStr.length > 0 && /^-?\d+(\.\d+)?$/.test(cleanedPriceStr)
@@ -133,16 +234,21 @@ export function validateDropInput(input: {
   return {
     valid: true,
     title,
+    author,
+    condition: rawCondition,
     price: normalizedPrice,
+    currency: rawCurrency,
     note,
     imageUrl,
+    holdMinutes: rawHold,
   };
 }
 
-export function formatPrice(price: number, currency = 'USD'): string {
+export function formatPrice(price: number, currency: string = 'USD'): string {
   const hasCents = Math.abs(price - Math.round(price)) > 0.001;
+  const locale = currency === 'INR' ? 'en-IN' : 'en-US';
   try {
-    return new Intl.NumberFormat('en-US', {
+    return new Intl.NumberFormat(locale, {
       style: 'currency',
       currency,
       minimumFractionDigits: hasCents ? 2 : 0,
@@ -151,6 +257,52 @@ export function formatPrice(price: number, currency = 'USD'): string {
   } catch {
     return `$${hasCents ? price.toFixed(2) : Math.round(price)}`;
   }
+}
+
+export function formatCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export function getHoldStatus(
+  drop: Pick<ProductDropItem, 'status' | 'claimConfirmed' | 'holdMinutes' | 'claimedAt'>,
+  nowMs: number
+): HoldStatus {
+  if (drop.status !== 'claimed') {
+    return { state: 'none' };
+  }
+  if (drop.claimConfirmed) {
+    return { state: 'confirmed' };
+  }
+  if (!drop.holdMinutes || drop.holdMinutes <= 0 || !drop.claimedAt) {
+    return { state: 'none' };
+  }
+  const expiresAt = drop.claimedAt + drop.holdMinutes * 60_000;
+  const remainingMs = expiresAt - nowMs;
+  if (remainingMs <= 0) {
+    return { state: 'expired', remainingMs: 0, formatted: '0:00' };
+  }
+  return {
+    state: 'active',
+    remainingMs,
+    formatted: formatCountdown(remainingMs),
+  };
+}
+
+export function getDropWaitlist(
+  entries: WaitlistEntryItem[],
+  dropId: string
+): WaitlistEntryItem[] {
+  return entries
+    .filter((entry) => entry.dropId === dropId)
+    .sort((a, b) => {
+      if (a.createdAt !== b.createdAt) {
+        return a.createdAt - b.createdAt;
+      }
+      return a.id.localeCompare(b.id);
+    });
 }
 
 export function generateClaimCode(randomNumber = Math.random()): string {
@@ -189,7 +341,9 @@ export function mergeLiveFeed(
     .map((d) => ({
       id: `notice-${d.id}-${d.claimCode}`,
       kind: 'notice',
-      text: `${d.claimedBy} claimed ${d.title} · Ref ${d.claimCode}`,
+      text: d.claimConfirmed
+        ? `${d.claimedBy} purchased ${d.title} · Ref ${d.claimCode}`
+        : `${d.claimedBy} claimed ${d.title} · Ref ${d.claimCode}`,
       createdAt: d.claimedAt ?? d.createdAt + 1,
       relatedDropId: d.id,
     }));
@@ -247,24 +401,54 @@ export function addChatMessage(
   };
 }
 
+export function removeChatMessage(
+  state: RoomState,
+  messageId: string
+): { ok: true; state: RoomState; removed: ChatMessageItem } | { ok: false; message: string } {
+  const target = state.items.find(
+    (item): item is ChatMessageItem => item.kind === 'chat' && item.id === messageId
+  );
+  if (!target) {
+    return { ok: false, message: 'Message not found.' };
+  }
+  return {
+    ok: true,
+    removed: target,
+    state: {
+      ...state,
+      items: state.items.filter(
+        (item) => !(item.kind === 'chat' && item.id === messageId)
+      ),
+    },
+  };
+}
+
 export function addProductDrop(
   state: RoomState,
   params: {
     id: string;
     title: string;
+    author?: string;
+    condition?: BookCondition;
     price: string | number;
     note?: string;
     imageUrl?: string;
+    photoId?: string;
+    holdMinutes?: HoldMinutes;
     postedBy: string;
     createdAt: number;
-    currency?: string;
+    currency?: CurrencyCode;
   }
 ): { ok: true; state: RoomState; item: ProductDropItem } | { ok: false; error: string } {
   const check = validateDropInput({
     title: params.title,
+    author: params.author,
+    condition: params.condition,
     price: params.price,
+    currency: params.currency,
     note: params.note,
     imageUrl: params.imageUrl,
+    holdMinutes: params.holdMinutes,
   });
   if (!check.valid) {
     return { ok: false, error: check.error };
@@ -274,10 +458,15 @@ export function addProductDrop(
     id: params.id,
     kind: 'product',
     title: check.title,
+    author: check.author || undefined,
+    condition: check.condition || undefined,
     price: check.price,
-    currency: params.currency ?? 'USD',
+    currency: check.currency,
     note: check.note,
     imageUrl: check.imageUrl || undefined,
+    photoId: params.photoId || undefined,
+    holdMinutes: check.holdMinutes,
+    claimConfirmed: false,
     postedBy: sanitizeDisplayName(params.postedBy, 'Host'),
     createdAt: params.createdAt,
     status: 'available',
@@ -289,6 +478,65 @@ export function addProductDrop(
     state: {
       ...state,
       items: mergeFeedItem(state.items, item),
+    },
+  };
+}
+
+export function editProductDrop(
+  state: RoomState,
+  dropId: string,
+  updates: {
+    title: string;
+    author?: string;
+    condition?: BookCondition;
+    price: string | number;
+    currency?: CurrencyCode;
+    note?: string;
+    imageUrl?: string;
+    photoId?: string;
+    holdMinutes?: HoldMinutes;
+  }
+): { ok: true; state: RoomState; drop: ProductDropItem } | { ok: false; error: string } {
+  const target = state.items.find(
+    (item): item is ProductDropItem => item.kind === 'product' && item.id === dropId
+  );
+  if (!target) {
+    return { ok: false, error: 'Book listing not found.' };
+  }
+
+  const check = validateDropInput({
+    title: updates.title,
+    author: updates.author,
+    condition: updates.condition,
+    price: updates.price,
+    currency: updates.currency ?? target.currency,
+    note: updates.note,
+    imageUrl: updates.imageUrl,
+    holdMinutes: updates.holdMinutes ?? target.holdMinutes,
+  });
+  if (!check.valid) {
+    return { ok: false, error: check.error };
+  }
+
+  const updatedDrop: ProductDropItem = {
+    ...target,
+    title: check.title,
+    author: check.author || undefined,
+    condition: check.condition || undefined,
+    price: check.price,
+    currency: check.currency,
+    note: check.note,
+    imageUrl: check.imageUrl || undefined,
+    photoId: updates.photoId !== undefined ? updates.photoId || undefined : target.photoId,
+    holdMinutes: check.holdMinutes,
+  };
+
+  return {
+    ok: true,
+    drop: updatedDrop,
+    state: {
+      ...state,
+      items: mergeFeedItem(state.items, updatedDrop),
     },
   };
 }
@@ -333,11 +581,14 @@ export function claimProductDrop(
     return {
       ok: false,
       code: 'NOT_FOUND',
-      message: 'This product drop is no longer in the session.',
+      message: 'This book listing is no longer in the session.',
     };
   }
 
-  if (target.status === 'claimed') {
+  const holdState = getHoldStatus(target, params.claimedAt);
+  const canTakeOverExpired = target.status === 'claimed' && holdState.state === 'expired';
+
+  if (target.status === 'claimed' && !canTakeOverExpired) {
     return {
       ok: false,
       code: 'ALREADY_CLAIMED',
@@ -349,6 +600,7 @@ export function claimProductDrop(
   const updatedDrop: ProductDropItem = {
     ...target,
     status: 'claimed',
+    claimConfirmed: false,
     claimedBy: buyerName,
     claimedById: params.buyerId,
     claimedAt: params.claimedAt,
@@ -397,16 +649,17 @@ export function relistProductDrop(
   );
 
   if (!target) {
-    return { ok: false, message: 'Product drop not found.' };
+    return { ok: false, message: 'Book listing not found.' };
   }
 
   if (target.status === 'available') {
-    return { ok: false, message: 'Product is already available.' };
+    return { ok: false, message: 'Book is already available.' };
   }
 
   const updatedDrop: ProductDropItem = {
     ...target,
     status: 'available',
+    claimConfirmed: false,
     claimedBy: undefined,
     claimedById: undefined,
     claimedAt: undefined,
@@ -431,6 +684,34 @@ export function relistProductDrop(
     state: {
       ...state,
       items: itemsAfterNotice,
+    },
+  };
+}
+
+export function removeProductDrop(
+  state: RoomState,
+  dropId: string
+): { ok: true; state: RoomState; removed: ProductDropItem } | { ok: false; message: string } {
+  const target = state.items.find(
+    (item): item is ProductDropItem => item.kind === 'product' && item.id === dropId
+  );
+
+  if (!target) {
+    return { ok: false, message: 'Book listing not found.' };
+  }
+
+  const nextItems = state.items.filter(
+    (item) =>
+      !(item.kind === 'product' && item.id === dropId) &&
+      !(item.kind === 'notice' && item.relatedDropId === dropId)
+  );
+
+  return {
+    ok: true,
+    removed: target,
+    state: {
+      ...state,
+      items: nextItems,
     },
   };
 }

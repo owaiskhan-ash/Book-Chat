@@ -1,67 +1,166 @@
 import { useState, type FormEvent } from 'react';
-import { Package } from 'lucide-react';
+import { BookOpen } from 'lucide-react';
 import {
   formatPrice,
+  getHoldStatus,
   type ProductDropItem,
   type UserRole,
+  type WaitlistEntryItem,
 } from '../shared/dropEngine';
 import { formatTime } from '../utils/ephemeralCache';
 
 interface ProductDropCardProps {
   drop: ProductDropItem;
+  uploadedPhotoUrl?: string;
+  waitlist: WaitlistEntryItem[];
+  nowMs: number;
+  isSignedIn: boolean;
   activeRole: UserRole;
   isRoomAdmin: boolean;
   clientId: string;
   buyerName: string;
   isClaiming: boolean;
+  isRemoving: boolean;
+  isWaitlistBusy: boolean;
   onClaim: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
+  onJoinWaitlist: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
+  onLeaveWaitlist: (dropId: string) => void;
+  onConfirmSale: (drop: ProductDropItem) => void;
+  onPromoteNext: (drop: ProductDropItem) => void;
+  onEdit: (drop: ProductDropItem) => void;
   onRelist: (dropId: string) => void;
+  onRemove: (dropId: string, dropTitle?: string, photoId?: string) => void;
   onSwitchToBuyerPreview: () => void;
+  onRequireSignIn: (reason: string) => void;
 }
 
 export function ProductDropCard({
   drop,
+  uploadedPhotoUrl,
+  waitlist,
+  nowMs,
+  isSignedIn,
   activeRole,
   isRoomAdmin,
   clientId,
   buyerName,
   isClaiming,
+  isRemoving,
+  isWaitlistBusy,
   onClaim,
+  onJoinWaitlist,
+  onLeaveWaitlist,
+  onConfirmSale,
+  onPromoteNext,
+  onEdit,
   onRelist,
+  onRemove,
   onSwitchToBuyerPreview,
+  onRequireSignIn,
 }: ProductDropCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const [askingName, setAskingName] = useState(false);
+  const [namePromptAction, setNamePromptAction] = useState<'buy' | 'waitlist' | null>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [inlineName, setInlineName] = useState(buyerName);
   const [nameError, setNameError] = useState<string | null>(null);
 
+  const displayImageUrl = uploadedPhotoUrl || drop.imageUrl;
   const isAvailable = drop.status === 'available';
   const isClaimedByMe =
-    drop.status === 'claimed' && drop.claimedById === clientId;
+    drop.status === 'claimed' && isSignedIn && drop.claimedById === clientId;
+
+  const holdStatus = getHoldStatus(drop, nowMs);
+  const myWaitlistIndex = isSignedIn
+    ? waitlist.findIndex((entry) => entry.userId === clientId)
+    : -1;
+  const isOnWaitlist = myWaitlistIndex >= 0;
+  const myWaitlistPosition = myWaitlistIndex + 1;
+  const nextInWaitlist = waitlist[0] ?? null;
+
+  const canBuyerTakeOverExpired =
+    !isAvailable &&
+    holdStatus.state === 'expired' &&
+    !isClaimedByMe &&
+    (waitlist.length === 0 || myWaitlistPosition === 1);
 
   const handleBuyClick = () => {
-    if (!isAvailable || isClaiming) return;
+    if (isClaiming) return;
+    if (!isSignedIn) {
+      onRequireSignIn(`Sign in with Google to claim "${drop.title}".`);
+      return;
+    }
     if (!buyerName.trim()) {
       setInlineName('');
       setNameError(null);
-      setAskingName(true);
+      setNamePromptAction('buy');
       return;
     }
     void onClaim(drop, buyerName);
+  };
+
+  const handleJoinWaitlistClick = () => {
+    if (isWaitlistBusy) return;
+    if (!isSignedIn) {
+      onRequireSignIn(`Sign in with Google to join the waitlist for "${drop.title}".`);
+      return;
+    }
+    if (!buyerName.trim()) {
+      setInlineName('');
+      setNameError(null);
+      setNamePromptAction('waitlist');
+      return;
+    }
+    void onJoinWaitlist(drop, buyerName);
   };
 
   const handleInlineSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = inlineName.trim();
     if (!trimmed) {
-      setNameError('Enter your name to claim this piece.');
+      setNameError('Enter your name to continue.');
       return;
     }
     setNameError(null);
-    const ok = await onClaim(drop, trimmed);
+    const ok =
+      namePromptAction === 'waitlist'
+        ? await onJoinWaitlist(drop, trimmed)
+        : await onClaim(drop, trimmed);
     if (ok) {
-      setAskingName(false);
+      setNamePromptAction(null);
     }
+  };
+
+  const renderStatusLabel = () => {
+    if (isAvailable) {
+      return <span className="font-medium text-zinc-900">Available</span>;
+    }
+    if (holdStatus.state === 'confirmed') {
+      return (
+        <span className="font-medium text-[#15803D]">
+          {isClaimedByMe ? 'Purchased by you' : `Sold to ${drop.claimedBy}`}
+        </span>
+      );
+    }
+    if (holdStatus.state === 'expired') {
+      return (
+        <span className="font-medium text-amber-700">
+          Hold expired · {isClaimedByMe ? 'You' : drop.claimedBy}
+        </span>
+      );
+    }
+    if (holdStatus.state === 'active') {
+      return (
+        <span className="font-medium text-[#15803D] tabular-nums">
+          {isClaimedByMe ? 'Held for you' : `Held by ${drop.claimedBy}`} ·{' '}
+          {holdStatus.formatted} left
+        </span>
+      );
+    }
+    return (
+      <span className="font-medium text-[#15803D]">
+        {isClaimedByMe ? 'Claimed by you' : `Claimed by ${drop.claimedBy}`}
+      </span>
+    );
   };
 
   return (
@@ -73,11 +172,11 @@ export function ProductDropCard({
         isAvailable ? 'border-zinc-200/90' : 'border-zinc-200/60 bg-zinc-50/40'
       }`}
     >
-      {drop.imageUrl && (
+      {displayImageUrl && (
         <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden bg-[#F4F3F1]">
           {!imgFailed ? (
             <img
-              src={drop.imageUrl}
+              src={displayImageUrl}
               alt={drop.title}
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
@@ -87,7 +186,7 @@ export function ProductDropCard({
             />
           ) : (
             <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-zinc-100 to-zinc-200/60 p-6 text-center text-zinc-500">
-              <Package className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
+              <BookOpen className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
               <span className="text-xs font-medium">{drop.title}</span>
             </div>
           )}
@@ -95,13 +194,14 @@ export function ProductDropCard({
       )}
 
       <div className="p-5 sm:p-6">
+        {/* Clean unboxed inline metadata */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
-          {isAvailable ? (
-            <span className="font-medium text-zinc-900">Available</span>
-          ) : (
-            <span className="font-medium text-[#15803D]">
-              {isClaimedByMe ? 'Claimed by you' : `Claimed by ${drop.claimedBy}`}
-            </span>
+          {renderStatusLabel()}
+          {drop.condition && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{drop.condition}</span>
+            </>
           )}
           <span aria-hidden="true">·</span>
           <span>{drop.postedBy}</span>
@@ -117,116 +217,312 @@ export function ProductDropCard({
           )}
         </div>
 
+        {/* Title, optional Author, and Tabular Price */}
         <div className="mt-2.5 flex items-baseline justify-between gap-4">
-          <h3 className="font-display text-xl font-medium leading-snug text-zinc-900 text-balance">
-            {drop.title}
-          </h3>
+          <div className="min-w-0">
+            <h3 className="font-display text-xl font-medium leading-snug text-zinc-900 text-balance">
+              {drop.title}
+            </h3>
+            {drop.author && (
+              <p className="mt-0.5 text-sm text-zinc-500">by {drop.author}</p>
+            )}
+          </div>
           <span className="font-mono text-lg font-medium tabular-nums text-zinc-900 whitespace-nowrap shrink-0">
             {formatPrice(drop.price, drop.currency)}
           </span>
         </div>
 
         {drop.note && (
-          <p className="mt-2 text-sm leading-relaxed text-zinc-600">{drop.note}</p>
+          <p className="mt-2.5 text-sm leading-relaxed text-zinc-600">{drop.note}</p>
         )}
 
+        {/* Action Footer */}
         <div className="mt-5 border-t border-zinc-100 pt-4">
-          {isAvailable ? (
-            activeRole === 'buyer' ? (
-              askingName ? (
-                <form onSubmit={handleInlineSubmit} className="space-y-2.5">
-                  <label
-                    htmlFor={`buyer-name-${drop.id}`}
-                    className="block text-xs font-medium text-zinc-700"
+          {namePromptAction ? (
+            <form onSubmit={handleInlineSubmit} className="space-y-2.5">
+              <label
+                htmlFor={`buyer-name-${drop.id}`}
+                className="block text-xs font-medium text-zinc-700"
+              >
+                {namePromptAction === 'waitlist'
+                  ? 'Your name to join waitlist'
+                  : 'Your name to claim'}
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id={`buyer-name-${drop.id}`}
+                  type="text"
+                  value={inlineName}
+                  onChange={(e) => {
+                    setInlineName(e.target.value);
+                    if (nameError) setNameError(null);
+                  }}
+                  placeholder="e.g. Clara"
+                  autoFocus
+                  maxLength={32}
+                  className="min-h-10 flex-1 rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={isClaiming || isWaitlistBusy}
+                    className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
                   >
-                    Your name to claim
-                  </label>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
-                      id={`buyer-name-${drop.id}`}
-                      type="text"
-                      value={inlineName}
-                      onChange={(e) => {
-                        setInlineName(e.target.value);
-                        if (nameError) setNameError(null);
-                      }}
-                      placeholder="e.g. Clara"
-                      autoFocus
-                      maxLength={32}
-                      className="min-h-10 flex-1 rounded-lg border border-zinc-300 bg-white px-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="submit"
-                        disabled={isClaiming}
-                        className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
-                      >
-                        {isClaiming ? 'Claiming...' : 'Confirm Buy'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAskingName(false)}
-                        className="min-h-10 px-3 py-2 text-sm text-zinc-500 hover:text-zinc-900 whitespace-nowrap shrink-0"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                  {nameError && (
-                    <p role="alert" className="text-xs text-red-700">
-                      {nameError}
-                    </p>
-                  )}
-                </form>
-              ) : (
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-xs text-zinc-500">
-                    First buyer claims immediately
-                  </span>
+                    {namePromptAction === 'waitlist'
+                      ? isWaitlistBusy
+                        ? 'Joining...'
+                        : 'Join Waitlist'
+                      : isClaiming
+                        ? 'Claiming...'
+                        : 'Confirm Buy'}
+                  </button>
                   <button
                     type="button"
-                    disabled={isClaiming}
-                    onClick={handleBuyClick}
-                    aria-label={`Buy ${drop.title} for ${formatPrice(drop.price, drop.currency)}`}
-                    className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                    onClick={() => setNamePromptAction(null)}
+                    className="min-h-10 px-3 py-2 text-sm text-zinc-500 hover:text-zinc-900 whitespace-nowrap shrink-0"
                   >
-                    {isClaiming ? 'Claiming...' : 'Buy Now'}
+                    Cancel
                   </button>
                 </div>
-              )
-            ) : (
+              </div>
+              {nameError && (
+                <p role="alert" className="text-xs text-red-700">
+                  {nameError}
+                </p>
+              )}
+            </form>
+          ) : isAvailable ? (
+            activeRole === 'buyer' ? (
               <div className="flex items-center justify-between gap-4">
                 <span className="text-xs text-zinc-500">
-                  Live in chat · First buyer claims this piece
+                  {drop.holdMinutes > 0
+                    ? `First buyer holds for ${drop.holdMinutes} min`
+                    : 'First buyer claims immediately'}
+                </span>
+                <button
+                  type="button"
+                  disabled={isClaiming}
+                  onClick={handleBuyClick}
+                  aria-label={`Buy ${drop.title} for ${formatPrice(drop.price, drop.currency)}`}
+                  className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                >
+                  {isClaiming ? 'Claiming...' : 'Buy Now'}
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-zinc-500">
+                  {drop.holdMinutes > 0
+                    ? `Live · ${drop.holdMinutes} min hold on claim`
+                    : 'Live · First buyer claims this book'}
                 </span>
                 {isRoomAdmin && (
-                  <button
-                    type="button"
-                    onClick={onSwitchToBuyerPreview}
-                    className="min-h-10 text-xs font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 hover:decoration-zinc-900 whitespace-nowrap shrink-0"
-                  >
-                    Preview as Buyer
-                  </button>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {confirmingRemove ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={() =>
+                            onRemove(drop.id, drop.title, drop.photoId)
+                          }
+                          aria-label={`Confirm remove ${drop.title}`}
+                          className="min-h-10 text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                        >
+                          {isRemoving ? 'Removing...' : 'Confirm remove'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={() => setConfirmingRemove(false)}
+                          className="min-h-10 text-xs text-zinc-500 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onEdit(drop)}
+                          aria-label={`Edit ${drop.title}`}
+                          className="min-h-10 text-xs font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 hover:decoration-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onSwitchToBuyerPreview}
+                          className="min-h-10 text-xs text-zinc-600 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Preview as Buyer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingRemove(true)}
+                          aria-label={`Remove ${drop.title}`}
+                          className="min-h-10 text-xs text-zinc-500 transition-colors hover:text-red-700 whitespace-nowrap shrink-0"
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
                 )}
               </div>
             )
           ) : (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-xs text-zinc-600">
-                {isClaimedByMe
-                  ? `Reserved for you. Mention Ref ${drop.claimCode} in chat to arrange pickup or shipping.`
-                  : `Sold to ${drop.claimedBy}`}
-              </span>
-              {activeRole === 'admin' && isRoomAdmin && (
-                <button
-                  type="button"
-                  onClick={() => onRelist(drop.id)}
-                  aria-label={`Relist ${drop.title}`}
-                  className="min-h-10 text-xs font-medium text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 hover:decoration-zinc-900 whitespace-nowrap shrink-0"
-                >
-                  Relist
-                </button>
-              )}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-zinc-600">
+                  {isClaimedByMe
+                    ? holdStatus.state === 'confirmed'
+                      ? `Confirmed. Mention Ref ${drop.claimCode} in chat for pickup or shipping.`
+                      : holdStatus.state === 'expired'
+                        ? `Your hold expired—another buyer can claim this book now.`
+                        : holdStatus.state === 'active'
+                          ? `Held for you (${holdStatus.formatted} left). Mention Ref ${drop.claimCode} in chat to confirm.`
+                          : `Reserved for you. Mention Ref ${drop.claimCode} in chat to arrange pickup or shipping.`
+                    : holdStatus.state === 'confirmed'
+                      ? `Sold to ${drop.claimedBy}`
+                      : waitlist.length > 0
+                        ? isOnWaitlist
+                          ? `You're #${myWaitlistPosition} of ${waitlist.length} in waitlist`
+                          : `${waitlist.length} ${waitlist.length === 1 ? 'person' : 'people'} in waitlist`
+                        : holdStatus.state === 'expired'
+                          ? 'Previous hold expired—open to claim now'
+                          : `Held by ${drop.claimedBy}`}
+                </span>
+
+                {/* Buyer / Guest actions on claimed books */}
+                {activeRole === 'buyer' && !drop.claimConfirmed && !isClaimedByMe && (
+                  <div className="flex items-center gap-3">
+                    {canBuyerTakeOverExpired ? (
+                      <button
+                        type="button"
+                        disabled={isClaiming}
+                        onClick={handleBuyClick}
+                        aria-label={`Claim ${drop.title} now`}
+                        className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        {isClaiming ? 'Claiming...' : 'Claim Now'}
+                      </button>
+                    ) : isOnWaitlist ? (
+                      <button
+                        type="button"
+                        disabled={isWaitlistBusy}
+                        onClick={() => onLeaveWaitlist(drop.id)}
+                        aria-label={`Leave waitlist for ${drop.title}`}
+                        className="min-h-10 text-xs font-medium text-zinc-600 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        {isWaitlistBusy ? 'Updating...' : 'Leave Waitlist'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isWaitlistBusy}
+                        onClick={handleJoinWaitlistClick}
+                        aria-label={`Join waitlist for ${drop.title}`}
+                        className="min-h-10 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                      >
+                        {isWaitlistBusy ? 'Joining...' : 'Join Waitlist'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Admin actions on claimed books */}
+                {activeRole === 'admin' && isRoomAdmin && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                    {confirmingRemove ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={() =>
+                            onRemove(drop.id, drop.title, drop.photoId)
+                          }
+                          aria-label={`Confirm remove ${drop.title}`}
+                          className="min-h-10 text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60 whitespace-nowrap shrink-0"
+                        >
+                          {isRemoving ? 'Removing...' : 'Confirm remove'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRemoving}
+                          onClick={() => setConfirmingRemove(false)}
+                          className="min-h-10 text-xs text-zinc-500 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {!drop.claimConfirmed && (
+                          <button
+                            type="button"
+                            onClick={() => onConfirmSale(drop)}
+                            aria-label={`Confirm paid for ${drop.title}`}
+                            className="min-h-10 text-xs font-medium text-[#15803D] underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900 whitespace-nowrap shrink-0"
+                          >
+                            Confirm Paid
+                          </button>
+                        )}
+                        {!drop.claimConfirmed && nextInWaitlist && (
+                          <button
+                            type="button"
+                            disabled={isWaitlistBusy}
+                            onClick={() => onPromoteNext(drop)}
+                            aria-label={`Pass ${drop.title} to ${nextInWaitlist.buyerName}`}
+                            className="min-h-10 text-xs font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                          >
+                            Pass to {nextInWaitlist.buyerName}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onEdit(drop)}
+                          aria-label={`Edit ${drop.title}`}
+                          className="min-h-10 text-xs text-zinc-600 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRelist(drop.id)}
+                          aria-label={`Relist ${drop.title}`}
+                          className="min-h-10 text-xs text-zinc-600 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                        >
+                          Relist
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmingRemove(true)}
+                          aria-label={`Remove ${drop.title}`}
+                          className="min-h-10 text-xs text-zinc-500 transition-colors hover:text-red-700 whitespace-nowrap shrink-0"
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Quiet waitlist queue preview for Admin */}
+              {activeRole === 'admin' &&
+                isRoomAdmin &&
+                !drop.claimConfirmed &&
+                waitlist.length > 0 && (
+                  <p className="text-xs text-zinc-500">
+                    Waitlist:{' '}
+                    {waitlist
+                      .slice(0, 4)
+                      .map((entry, idx) => `${idx + 1}. ${entry.buyerName}`)
+                      .join(' · ')}
+                    {waitlist.length > 4 ? ` +${waitlist.length - 4} more` : ''}
+                  </p>
+                )}
             </div>
           )}
         </div>

@@ -44,6 +44,29 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/rooms/$(roomId)).data.isActive == true;
     }
 
+    function isValidCurrency(currency) {
+      return currency is string && currency in ['USD', 'INR', 'EUR', 'GBP', 'SGD', 'AUD', 'CAD'];
+    }
+
+    function isValidCondition(condition) {
+      return condition is string && condition in ['', 'New', 'Like New', 'Good', 'Fair'];
+    }
+
+    function isValidHoldMinutes(mins) {
+      return mins is number && mins in [0, 10, 15, 30, 60];
+    }
+
+    function isExistingHoldExpired(dropData) {
+      return dropData.status == 'claimed'
+        && (!('claimConfirmed' in dropData) || dropData.claimConfirmed == false)
+        && ('holdMinutes' in dropData)
+        && dropData.holdMinutes is number
+        && dropData.holdMinutes > 0
+        && ('claimedAt' in dropData)
+        && dropData.claimedAt is timestamp
+        && request.time > dropData.claimedAt + duration.value(dropData.holdMinutes, 'm');
+    }
+
     // ---------------------------------------------------------
     // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
     // ---------------------------------------------------------
@@ -71,17 +94,23 @@ service cloud.firestore {
           'claimCode', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'roomId', 'title', 'price', 'currency', 'note', 'imageUrl',
+          'roomId', 'title', 'author', 'condition', 'price', 'currency', 'note',
+          'imageUrl', 'photoId', 'holdMinutes', 'claimConfirmed',
           'postedBy', 'postedById', 'status', 'claimedBy', 'claimedById',
           'claimCode', 'createdAt', 'updatedAt', 'claimedAt'
         ])
         && isValidId(data.roomId) && data.roomId == roomId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && (!('author' in data) || (data.author is string && data.author.size() <= 80))
+        && (!('condition' in data) || isValidCondition(data.condition))
         && data.price is number && data.price > 0 && data.price <= 1000000
-        && data.currency is string && data.currency == 'USD'
+        && isValidCurrency(data.currency)
         && data.note is string && data.note.size() <= 240
         && data.imageUrl is string && data.imageUrl.size() <= 500
         && (data.imageUrl == '' || data.imageUrl.matches('^https://.+$'))
+        && (!('photoId' in data) || (data.photoId is string && data.photoId.size() <= 128 && (data.photoId == '' || data.photoId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('holdMinutes' in data) || isValidHoldMinutes(data.holdMinutes))
+        && (!('claimConfirmed' in data) || data.claimConfirmed is bool)
         && data.postedBy is string && data.postedBy.size() >= 1 && data.postedBy.size() <= 32
         && isValidId(data.postedById)
         && data.status is string && (data.status == 'available' || data.status == 'claimed')
@@ -93,6 +122,7 @@ service cloud.firestore {
             && data.claimedBy is string && data.claimedBy == ''
             && data.claimedById is string && data.claimedById == ''
             && data.claimCode is string && data.claimCode == ''
+            && (!('claimConfirmed' in data) || data.claimConfirmed == false)
             && (!('claimedAt' in data) || data.claimedAt == null)
           ) || (
             data.status == 'claimed'
@@ -103,6 +133,28 @@ service cloud.firestore {
             && ('claimedAt' in data) && data.claimedAt is timestamp
           )
         );
+    }
+
+    function isValidDropPhoto(data, roomId) {
+      return data.keys().hasAll(['roomId', 'uploadedById', 'dataUrl', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'uploadedById', 'dataUrl', 'createdAt'])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && isValidId(data.uploadedById)
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 30
+        && data.dataUrl.size() <= 180000
+        && data.dataUrl.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWaitlistEntry(data, roomId) {
+      return data.keys().hasAll(['roomId', 'dropId', 'userId', 'buyerName', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'dropId', 'userId', 'buyerName', 'createdAt'])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && isValidId(data.dropId)
+        && isValidId(data.userId)
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 32
+        && data.createdAt is timestamp;
     }
 
     function isValidChatMessage(data, roomId) {
@@ -133,10 +185,11 @@ service cloud.firestore {
 
     // ---------------------------------------------------------
     // Collection: /rooms/{roomId}
+    // Public read-only guest browsing allowed for active rooms (no PII stored).
     // ---------------------------------------------------------
     match /rooms/{roomId} {
-      allow get: if isSignedIn() && isValidId(roomId) && (resource == null || existing().isActive == true || isAdmin());
-      allow list: if isSignedIn() && (existing().isActive == true || isAdmin());
+      allow get: if isValidId(roomId) && (resource == null || existing().isActive == true || isAdmin());
+      allow list: if existing().isActive == true || isAdmin();
       allow create: if isAdmin()
         && isValidId(roomId)
         && isValidRoom(incoming())
@@ -156,14 +209,12 @@ service cloud.firestore {
       // Subcollection: /rooms/{roomId}/drops/{dropId}
       // -------------------------------------------------------
       match /drops/{dropId} {
-        allow get: if isSignedIn()
-          && isValidId(roomId)
+        allow get: if isValidId(roomId)
           && isValidId(dropId)
           && existing().roomId == roomId
           && (isRoomActive(roomId) || isAdmin());
 
-        allow list: if isSignedIn()
-          && isValidId(roomId)
+        allow list: if isValidId(roomId)
           && existing().roomId == roomId
           && (isRoomActive(roomId) || isAdmin());
 
@@ -173,6 +224,7 @@ service cloud.firestore {
           && isValidProductDrop(incoming(), roomId)
           && incoming().postedById == request.auth.uid
           && incoming().status == 'available'
+          && (!('claimConfirmed' in incoming()) || incoming().claimConfirmed == false)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isRoomActive(roomId);
@@ -186,22 +238,38 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action 1: Admin relist or details update (Admin override for terminal state)
+            // Action 1: Admin edit, relist, confirm payment, or promote waitlist
             (
               isAdmin()
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'updatedAt', 'title', 'price', 'note', 'imageUrl'
+                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt',
+                'claimConfirmed', 'updatedAt', 'title', 'author', 'condition',
+                'price', 'currency', 'note', 'imageUrl', 'photoId', 'holdMinutes'
               ])
             )
             ||
-            // Action 2: First-buyer atomic claim (strictly locked when already claimed)
+            // Action 2: First-buyer atomic claim on available book
             (
               existing().status == 'available'
               && incoming().status == 'claimed'
+              && (!('claimConfirmed' in incoming()) || incoming().claimConfirmed == false)
               && incoming().claimedById == request.auth.uid
               && incoming().claimedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'updatedAt'
+                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt'
+              ])
+              && isRoomActive(roomId)
+            )
+            ||
+            // Action 3: Buyer atomic takeover after an unconfirmed hold timer expires
+            (
+              isExistingHoldExpired(existing())
+              && incoming().status == 'claimed'
+              && (!('claimConfirmed' in incoming()) || incoming().claimConfirmed == false)
+              && incoming().claimedById == request.auth.uid
+              && incoming().claimedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt'
               ])
               && isRoomActive(roomId)
             )
@@ -211,17 +279,76 @@ service cloud.firestore {
       }
 
       // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/photos/{photoId}
+      // -------------------------------------------------------
+      match /photos/{photoId} {
+        allow get: if isValidId(roomId)
+          && isValidId(photoId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow list: if isAdmin()
+          && isValidId(roomId)
+          && existing().roomId == roomId;
+
+        allow create: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(photoId)
+          && isValidDropPhoto(incoming(), roomId)
+          && incoming().uploadedById == request.auth.uid
+          && incoming().createdAt == request.time
+          && isRoomActive(roomId);
+
+        allow update: if false;
+
+        allow delete: if isAdmin() && isValidId(roomId) && isValidId(photoId);
+      }
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/waitlist/{entryId}
+      // -------------------------------------------------------
+      match /waitlist/{entryId} {
+        allow get: if isValidId(roomId)
+          && isValidId(entryId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow list: if isValidId(roomId)
+          && existing().roomId == roomId
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(entryId)
+          && isValidWaitlistEntry(incoming(), roomId)
+          && incoming().userId == request.auth.uid
+          && entryId == incoming().dropId + '_' + request.auth.uid
+          && incoming().createdAt == request.time
+          && isRoomActive(roomId)
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.status == 'claimed'
+          && (!('claimConfirmed' in get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data)
+              || get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.claimConfirmed == false)
+          && get(/databases/$(database)/documents/rooms/$(roomId)/drops/$(incoming().dropId)).data.claimedById != request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(roomId)
+          && isValidId(entryId)
+          && (existing().userId == request.auth.uid || isAdmin());
+      }
+
+      // -------------------------------------------------------
       // Subcollection: /rooms/{roomId}/messages/{messageId}
       // -------------------------------------------------------
       match /messages/{messageId} {
-        allow get: if isSignedIn()
-          && isValidId(roomId)
+        allow get: if isValidId(roomId)
           && isValidId(messageId)
           && existing().roomId == roomId
           && (isRoomActive(roomId) || isAdmin());
 
-        allow list: if isSignedIn()
-          && isValidId(roomId)
+        allow list: if isValidId(roomId)
           && existing().roomId == roomId
           && (isRoomActive(roomId) || isAdmin());
 

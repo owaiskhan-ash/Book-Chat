@@ -2,56 +2,101 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   filterFeedItems,
+  getDropWaitlist,
+  getHoldStatus,
   getProductCounts,
   type FeedFilter,
   type ProductDropItem,
 } from './shared/dropEngine';
-import { useLiveDropRoom } from './hooks/useLiveDropRoom';
+import { useLiveDropRoom, type BookDropPayload } from './hooks/useLiveDropRoom';
 import { TopBar } from './components/TopBar';
 import { ProductDropCard } from './components/ProductDropCard';
 import { DropProductModal } from './components/DropProductModal';
 import { RightRail } from './components/RightRail';
 import { ChatComposer } from './components/ChatComposer';
-import { SignInGate } from './components/SignInGate';
+import { SignInModal } from './components/SignInModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
   const {
     authReady,
     user,
-    isBuyerInvite,
     signingIn,
     authError,
+    signInModalOpen,
+    authPromptReason,
+    openSignInModal,
+    closeSignInModal,
     handleSignIn,
     handleSignOut,
     items,
+    drops,
+    waitlist,
+    photoCache,
     clientId,
     isRoomAdmin,
     activeRole,
     currentDisplayName,
     buyerName,
+    preferredCurrency,
     roomActive,
     hasHydrated,
     feedback,
     claimingDropId,
+    removingDropId,
+    waitlistBusyDropId,
+    deletingMessageId,
     dismissFeedback,
     updateDisplayName,
     switchViewRole,
     sendChat,
+    deleteMessage,
     dropProduct,
+    editProduct,
     claimProduct,
+    confirmSale,
+    joinWaitlist,
+    leaveWaitlist,
+    promoteWaitlistNext,
     relistProduct,
+    removeProduct,
     clearLiveRoom,
   } = useLiveDropRoom();
 
+  const isSignedIn = Boolean(user);
+
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [dropModalOpen, setDropModalOpen] = useState(false);
+  const [editingDrop, setEditingDrop] = useState<ProductDropItem | null>(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const desktopNameRef = useRef<HTMLInputElement | null>(null);
   const mobileNameRef = useRef<HTMLInputElement | null>(null);
   const prevItemCountRef = useRef<number>(items.length);
+
+  // Only tick a 1-second clock while at least one unconfirmed hold timer is actively counting down
+  const hasActiveHoldTimer = useMemo(
+    () =>
+      drops.some(
+        (d) =>
+          d.status === 'claimed' &&
+          !d.claimConfirmed &&
+          d.holdMinutes > 0 &&
+          getHoldStatus(d, nowMs).state === 'active'
+      ),
+    [drops, nowMs]
+  );
+
+  useEffect(() => {
+    if (!hasActiveHoldTimer) return;
+    const interval = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [hasActiveHoldTimer]);
 
   const counts = useMemo(() => getProductCounts(items), [items]);
   const visibleItems = useMemo(
@@ -96,22 +141,33 @@ export default function App() {
     }
   };
 
+  const handleOpenCreateModal = () => {
+    setEditingDrop(null);
+    setDropModalOpen(true);
+  };
+
+  const handleOpenEditModal = (drop: ProductDropItem) => {
+    setEditingDrop(drop);
+    setDropModalOpen(true);
+  };
+
+  const handleCloseDropModal = () => {
+    setDropModalOpen(false);
+    setEditingDrop(null);
+  };
+
+  const handleSubmitBookModal = async (payload: BookDropPayload) => {
+    if (editingDrop) {
+      return editProduct(editingDrop, payload);
+    }
+    return dropProduct(payload);
+  };
+
   if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#FBFBFB] text-sm text-zinc-400">
         Opening Aire...
       </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <SignInGate
-        isBuyerInvite={isBuyerInvite}
-        signingIn={signingIn}
-        error={authError}
-        onSignIn={handleSignIn}
-      />
     );
   }
 
@@ -122,21 +178,27 @@ export default function App() {
         onFilterChange={setFilter}
         availableCount={counts.available}
         claimedCount={counts.claimed}
+        isSignedIn={isSignedIn}
         isRoomAdmin={isRoomAdmin}
         activeRole={activeRole}
         buyerName={buyerName}
-        onOpenDropModal={() => setDropModalOpen(true)}
+        onOpenDropModal={handleOpenCreateModal}
         onReturnToAdmin={() => switchViewRole('admin')}
         onFocusName={handleFocusName}
+        onOpenSignIn={() => openSignInModal()}
       />
 
       <div className="mx-auto flex w-full max-w-5xl flex-1 gap-10 px-4 sm:px-8">
-        {/* Main Airy Live Chat & Product Stream */}
+        {/* Main Airy Live Chat & Book Stream */}
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Quiet non-sticky mobile utility line */}
           <div className="flex items-center justify-between border-b border-zinc-200/60 py-2.5 text-xs text-zinc-500 lg:hidden">
             <span>
-              {activeRole === 'admin' ? 'Admin' : 'Buyer'} · Live sync
+              {!isSignedIn
+                ? 'Guest · Read-only'
+                : activeRole === 'admin'
+                  ? 'Admin · Live sync'
+                  : 'Buyer · Live sync'}
             </span>
             <button
               type="button"
@@ -184,23 +246,34 @@ export default function App() {
                   Waiting for the host to open the room
                 </h1>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
-                  As soon as the admin signs in and starts the drop, products and chat will appear here.
+                  As soon as the admin signs in and starts the drop, books and live chat will appear here.
                 </p>
+                {!isSignedIn && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openSignInModal('Sign in with Google to open the room as host or join as a buyer.')
+                    }
+                    className="mt-6 min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800"
+                  >
+                    Sign in with Google
+                  </button>
+                )}
               </div>
             ) : visibleItems.length === 0 ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
                 <h1 className="font-display text-2xl font-medium text-zinc-900 text-balance">
                   {filter === 'available'
-                    ? 'No available drops right now'
+                    ? 'No available books right now'
                     : filter === 'claimed'
-                      ? 'No claimed pieces yet'
+                      ? 'No claimed books yet'
                       : 'The room is clear'}
                 </h1>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
                   {filter === 'all'
                     ? activeRole === 'admin'
-                      ? 'Post a product live into chat or start a conversation. Everything stays synced across devices.'
-                      : 'Stay tuned—live pieces posted by the host will appear here. First buyer to click Buy Now gets the piece.'
+                      ? 'Post a book live into chat or start a conversation. Guests can browse immediately.'
+                      : 'Stay tuned—live books posted by the host will appear here. First buyer to click Buy Now claims the book.'
                     : 'Switch back to Live Feed to follow the conversation and upcoming drops.'}
                 </p>
 
@@ -216,10 +289,10 @@ export default function App() {
                   ) : activeRole === 'admin' ? (
                     <button
                       type="button"
-                      onClick={() => setDropModalOpen(true)}
+                      onClick={handleOpenCreateModal}
                       className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white hover:bg-zinc-800"
                     >
-                      Drop First Product
+                      Drop First Book
                     </button>
                   ) : null}
                 </div>
@@ -228,18 +301,36 @@ export default function App() {
               <div className="space-y-5">
                 {visibleItems.map((item) => {
                   if (item.kind === 'product') {
+                    const dropWaitlist = getDropWaitlist(waitlist, item.id);
+                    const uploadedPhotoUrl = item.photoId
+                      ? photoCache[item.photoId]
+                      : undefined;
+
                     return (
                       <ProductDropCard
                         key={item.id}
                         drop={item}
+                        uploadedPhotoUrl={uploadedPhotoUrl}
+                        waitlist={dropWaitlist}
+                        nowMs={nowMs}
+                        isSignedIn={isSignedIn}
                         activeRole={activeRole}
                         isRoomAdmin={isRoomAdmin}
                         clientId={clientId}
                         buyerName={buyerName}
                         isClaiming={claimingDropId === item.id}
+                        isRemoving={removingDropId === item.id}
+                        isWaitlistBusy={waitlistBusyDropId === item.id}
                         onClaim={claimProduct}
+                        onJoinWaitlist={joinWaitlist}
+                        onLeaveWaitlist={leaveWaitlist}
+                        onConfirmSale={confirmSale}
+                        onPromoteNext={promoteWaitlistNext}
+                        onEdit={handleOpenEditModal}
                         onRelist={relistProduct}
+                        onRemove={removeProduct}
                         onSwitchToBuyerPreview={() => switchViewRole('buyer')}
+                        onRequireSignIn={(reason) => openSignInModal(reason)}
                       />
                     );
                   }
@@ -263,34 +354,79 @@ export default function App() {
                     );
                   }
 
-                  const isMine = item.authorId === clientId;
+                  const isMine = isSignedIn && item.authorId === clientId;
+                  const canDeleteMsg =
+                    isSignedIn &&
+                    ((activeRole === 'admin' && isRoomAdmin) || isMine);
+                  const isConfirmingMsgDelete = confirmDeleteMsgId === item.id;
+                  const isDeletingMsg = deletingMessageId === item.id;
 
                   return (
                     <div
                       key={item.id}
                       data-testid="chat-message"
-                      className="max-w-xl"
+                      className="group max-w-xl"
                     >
-                      <div className="flex items-baseline gap-2 text-xs text-zinc-500">
-                        <span className="font-medium text-zinc-900">
-                          {item.authorName}
-                        </span>
-                        {item.authorRole === 'admin' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>Admin</span>
-                          </>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-zinc-500">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-medium text-zinc-900">
+                            {item.authorName}
+                          </span>
+                          {item.authorRole === 'admin' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Admin</span>
+                            </>
+                          )}
+                          {isMine && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>You</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {formatTime(item.createdAt)}
+                          </span>
+                        </div>
+
+                        {canDeleteMsg && (
+                          <div className="flex items-center gap-3">
+                            {isConfirmingMsgDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isDeletingMsg}
+                                  onClick={() => {
+                                    setConfirmDeleteMsgId(null);
+                                    void deleteMessage(item.id);
+                                  }}
+                                  aria-label={`Confirm delete message from ${item.authorName}`}
+                                  className="text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60"
+                                >
+                                  {isDeletingMsg ? 'Removing...' : 'Remove'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isDeletingMsg}
+                                  onClick={() => setConfirmDeleteMsgId(null)}
+                                  className="text-xs text-zinc-500 hover:text-zinc-900"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteMsgId(item.id)}
+                                aria-label={`Delete message from ${item.authorName}`}
+                                className="text-xs text-zinc-400 transition-opacity hover:text-red-700 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
                         )}
-                        {isMine && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>You</span>
-                          </>
-                        )}
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">
-                          {formatTime(item.createdAt)}
-                        </span>
                       </div>
                       <p className="mt-1 text-[15px] leading-relaxed text-zinc-700 break-words">
                         {item.text}
@@ -305,10 +441,14 @@ export default function App() {
 
           <ChatComposer
             disabled={!roomActive}
+            isSignedIn={isSignedIn}
+            onRequireSignIn={() =>
+              openSignInModal('Sign in with Google to send messages in chat.')
+            }
             placeholder={
               activeRole === 'admin'
                 ? 'Write a message to the room...'
-                : 'Ask about a piece or say hello...'
+                : 'Ask about a book or say hello...'
             }
             onSendMessage={sendChat}
           />
@@ -316,11 +456,13 @@ export default function App() {
 
         {/* Quiet Desktop Architectural Right Rail */}
         <aside
-          aria-label="Room controls and available drops"
+          aria-label="Room controls and available books"
           className="hidden w-[290px] shrink-0 border-l border-zinc-200/70 py-8 pl-8 lg:block"
         >
           <div className="sticky top-24">
             <RightRail
+              isSignedIn={isSignedIn}
+              signingIn={signingIn}
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
@@ -330,6 +472,7 @@ export default function App() {
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
               onClearLiveRoom={clearLiveRoom}
+              onSignIn={handleSignIn}
               onSignOut={handleSignOut}
             />
           </div>
@@ -366,6 +509,8 @@ export default function App() {
               </button>
             </div>
             <RightRail
+              isSignedIn={isSignedIn}
+              signingIn={signingIn}
               isRoomAdmin={isRoomAdmin}
               activeRole={activeRole}
               displayName={currentDisplayName}
@@ -378,6 +523,10 @@ export default function App() {
                 void clearLiveRoom();
                 setMobileDrawerOpen(false);
               }}
+              onSignIn={() => {
+                setMobileDrawerOpen(false);
+                void handleSignIn();
+              }}
               onSignOut={() => {
                 setMobileDrawerOpen(false);
                 void handleSignOut();
@@ -387,11 +536,26 @@ export default function App() {
         </div>
       )}
 
-      {/* Admin Drop Product Modal */}
+      {/* Admin Drop / Edit Book Modal */}
       <DropProductModal
         open={dropModalOpen}
-        onClose={() => setDropModalOpen(false)}
-        onSubmitDrop={dropProduct}
+        editingDrop={editingDrop}
+        existingPhotoUrl={
+          editingDrop?.photoId ? photoCache[editingDrop.photoId] : undefined
+        }
+        defaultCurrency={preferredCurrency}
+        onClose={handleCloseDropModal}
+        onSubmitDrop={handleSubmitBookModal}
+      />
+
+      {/* Lightweight Guest Sign-In Modal */}
+      <SignInModal
+        open={signInModalOpen}
+        reason={authPromptReason}
+        signingIn={signingIn}
+        error={authError}
+        onSignIn={handleSignIn}
+        onClose={closeSignInModal}
       />
     </div>
   );

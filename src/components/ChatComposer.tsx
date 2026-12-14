@@ -5,6 +5,8 @@ import { MAX_MESSAGE_LENGTH } from '../shared/dropEngine';
 interface ChatComposerProps {
   placeholder: string;
   disabled?: boolean;
+  isSignedIn: boolean;
+  onRequireSignIn: () => void;
   onSendMessage: (
     text: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -13,6 +15,8 @@ interface ChatComposerProps {
 export function ChatComposer({
   placeholder,
   disabled = false,
+  isSignedIn,
+  onRequireSignIn,
   onSendMessage,
 }: ChatComposerProps) {
   const [text, setText] = useState('');
@@ -21,6 +25,10 @@ export function ChatComposer({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isSignedIn) {
+      onRequireSignIn();
+      return;
+    }
     if (sending || disabled) return;
 
     setSending(true);
@@ -36,6 +44,25 @@ export function ChatComposer({
       setSending(false);
     }
   };
+
+  if (!isSignedIn) {
+    return (
+      <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-2 sm:py-4 backdrop-blur-sm">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3.5 py-1.5">
+          <span className="truncate text-sm text-zinc-500">
+            Sign in with Google to chat or claim books
+          </span>
+          <button
+            type="button"
+            onClick={onRequireSignIn}
+            className="min-h-9 rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          >
+            Sign In
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-2.5 sm:py-4 backdrop-blur-sm">

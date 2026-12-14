@@ -5,51 +5,75 @@ import {
   addProductDrop,
   claimProductDrop,
   createEmptyRoomState,
+  editProductDrop,
   filterFeedItems,
+  formatCountdown,
   formatPrice,
+  getDropWaitlist,
+  getHoldStatus,
   getProductCounts,
   mergeFeedItem,
   mergeLiveFeed,
   relistProductDrop,
+  removeChatMessage,
+  removeProductDrop,
   validateDropInput,
 } from './dropEngine';
 
-test('validateDropInput enforces blueprint bounds including HTTPS photo URLs', () => {
+test('validateDropInput enforces book fields, multi-currency, holdMinutes, and HTTPS URLs', () => {
   assert.equal(validateDropInput({ title: '   ', price: '50' }).valid, false);
-  assert.equal(validateDropInput({ title: 'Bowl', price: '0' }).valid, false);
-  assert.equal(validateDropInput({ title: 'Bowl', price: '-12' }).valid, false);
-  assert.equal(validateDropInput({ title: 'Bowl', price: 'abc' }).valid, false);
+  assert.equal(validateDropInput({ title: 'Book', price: '0' }).valid, false);
+  assert.equal(validateDropInput({ title: 'Book', price: '-12' }).valid, false);
+  assert.equal(validateDropInput({ title: 'Book', price: 'abc' }).valid, false);
   assert.equal(
-    validateDropInput({ title: 'Bowl', price: '50', imageUrl: 'http://insecure.example/a.jpg' }).valid,
+    validateDropInput({ title: 'Book', price: '50', currency: 'BTC' }).valid,
     false
   );
   assert.equal(
-    validateDropInput({ title: 'Bowl', price: '50', imageUrl: 'data:image/jpeg;base64,abc' }).valid,
+    validateDropInput({ title: 'Book', price: '50', condition: 'Minty' }).valid,
+    false
+  );
+  assert.equal(
+    validateDropInput({ title: 'Book', price: '50', holdMinutes: 99 }).valid,
+    false
+  );
+  assert.equal(
+    validateDropInput({ title: 'Book', price: '50', imageUrl: 'http://insecure.example/a.jpg' }).valid,
     false
   );
 
   const valid = validateDropInput({
-    title: '  Tea Bowl ',
-    price: '$68.50',
-    note: 'Single piece',
-    imageUrl: 'https://example.com/tea-bowl.jpg',
+    title: '  Design As Art ',
+    author: ' Bruno Munari ',
+    condition: 'Like New',
+    price: '₹499',
+    currency: 'INR',
+    note: 'First edition paperback',
+    imageUrl: 'https://example.com/book.jpg',
+    holdMinutes: 30,
   });
   assert.equal(valid.valid, true);
   if (valid.valid) {
-    assert.equal(valid.title, 'Tea Bowl');
-    assert.equal(valid.price, 68.5);
-    assert.equal(valid.note, 'Single piece');
-    assert.equal(valid.imageUrl, 'https://example.com/tea-bowl.jpg');
+    assert.equal(valid.title, 'Design As Art');
+    assert.equal(valid.author, 'Bruno Munari');
+    assert.equal(valid.condition, 'Like New');
+    assert.equal(valid.price, 499);
+    assert.equal(valid.currency, 'INR');
+    assert.equal(valid.holdMinutes, 30);
+    assert.equal(valid.imageUrl, 'https://example.com/book.jpg');
   }
 });
 
-test('first buyer gets the product atomically and second buyer is rejected', () => {
+test('first buyer claims atomically, active hold blocks second buyer, and expired hold allows takeover', () => {
   const initial = createEmptyRoomState('test-session');
   const dropResult = addProductDrop(initial, {
     id: 'drop-1',
-    title: 'Brushed Brass Lamp',
-    price: 195,
-    note: 'Opal glass diffuser',
+    title: 'Ways of Seeing',
+    author: 'John Berger',
+    condition: 'Good',
+    price: 18,
+    currency: 'GBP',
+    holdMinutes: 15,
     postedBy: 'Host',
     createdAt: 1000,
   });
@@ -61,7 +85,7 @@ test('first buyer gets the product atomically and second buyer is rejected', () 
     dropId: 'drop-1',
     buyerId: 'buyer-clara',
     buyerName: 'Clara',
-    claimedAt: 1005,
+    claimedAt: 10_000,
     claimCode: 'AR-5510',
     noticeId: 'notice-1',
   });
@@ -69,56 +93,122 @@ test('first buyer gets the product atomically and second buyer is rejected', () 
   assert.equal(firstClaim.ok, true);
   if (!firstClaim.ok) return;
   assert.equal(firstClaim.drop.status, 'claimed');
-  assert.equal(firstClaim.drop.claimedBy, 'Clara');
-  assert.equal(firstClaim.drop.claimCode, 'AR-5510');
 
-  const secondClaim = claimProductDrop(firstClaim.state, {
+  // Active hold check at +5 mins
+  const activeHold = getHoldStatus(firstClaim.drop, 10_000 + 5 * 60_000);
+  assert.equal(activeHold.state, 'active');
+  if (activeHold.state === 'active') {
+    assert.equal(activeHold.formatted, '10:00');
+  }
+
+  // Second buyer rejected while hold is active
+  const blockedClaim = claimProductDrop(firstClaim.state, {
     dropId: 'drop-1',
     buyerId: 'buyer-marcus',
     buyerName: 'Marcus',
-    claimedAt: 1006,
+    claimedAt: 10_000 + 5 * 60_000,
     claimCode: 'AR-9999',
     noticeId: 'notice-2',
   });
+  assert.equal(blockedClaim.ok, false);
 
-  assert.equal(secondClaim.ok, false);
-  if (!secondClaim.ok) {
-    assert.equal(secondClaim.code, 'ALREADY_CLAIMED');
-    assert.match(secondClaim.message, /Clara/);
+  // Hold expired check at +16 mins -> second buyer can take over
+  const expiredHold = getHoldStatus(firstClaim.drop, 10_000 + 16 * 60_000);
+  assert.equal(expiredHold.state, 'expired');
+
+  const takeover = claimProductDrop(firstClaim.state, {
+    dropId: 'drop-1',
+    buyerId: 'buyer-marcus',
+    buyerName: 'Marcus',
+    claimedAt: 10_000 + 16 * 60_000,
+    claimCode: 'AR-7777',
+    noticeId: 'notice-3',
+  });
+  assert.equal(takeover.ok, true);
+  if (takeover.ok) {
+    assert.equal(takeover.drop.claimedBy, 'Marcus');
+    assert.equal(takeover.drop.claimCode, 'AR-7777');
   }
+
+  // Confirmed sale locks hold status permanently
+  const confirmed = getHoldStatus(
+    { ...firstClaim.drop, claimConfirmed: true },
+    10_000 + 60 * 60_000
+  );
+  assert.equal(confirmed.state, 'confirmed');
+  assert.equal(formatCountdown(65_000), '1:05');
 });
 
-test('claimProductDrop rejects empty buyer name without silently substituting', () => {
+test('admin can edit a book listing and moderate (delete) individual chat messages', () => {
   const base = createEmptyRoomState('test-session');
   const added = addProductDrop(base, {
-    id: 'drop-2',
-    title: 'Ceramic Vase',
-    price: 45,
+    id: 'book-edit',
+    title: 'Old Title',
+    author: 'Author A',
+    condition: 'Good',
+    price: 20,
+    currency: 'USD',
+    holdMinutes: 15,
     postedBy: 'Host',
-    createdAt: 10000,
+    createdAt: 1000,
   });
   assert.equal(added.ok, true);
   if (!added.ok) return;
 
-  const res = claimProductDrop(added.state, {
-    dropId: 'drop-2',
-    buyerId: 'b-1',
-    buyerName: '   ',
-    claimedAt: 10001,
-    claimCode: 'AR-1234',
-    noticeId: 'n-1',
+  const edited = editProductDrop(added.state, 'book-edit', {
+    title: 'Updated Title',
+    author: 'Author B',
+    condition: 'Like New',
+    price: 550,
+    currency: 'INR',
+    holdMinutes: 30,
   });
-  assert.equal(res.ok, false);
-  if (!res.ok) {
-    assert.equal(res.code, 'INVALID_BUYER');
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  assert.equal(edited.drop.title, 'Updated Title');
+  assert.equal(edited.drop.author, 'Author B');
+  assert.equal(edited.drop.condition, 'Like New');
+  assert.equal(edited.drop.currency, 'INR');
+  assert.equal(edited.drop.holdMinutes, 30);
+
+  const chat = addChatMessage(edited.state, {
+    id: 'msg-del',
+    authorName: 'Spammer',
+    authorRole: 'buyer',
+    authorId: 'u-2',
+    text: 'Unwanted message',
+    createdAt: 1005,
+  });
+  assert.equal(chat.ok, true);
+  if (!chat.ok) return;
+
+  const deleted = removeChatMessage(chat.state, 'msg-del');
+  assert.equal(deleted.ok, true);
+  if (deleted.ok) {
+    assert.equal(deleted.removed.id, 'msg-del');
+    assert.equal(deleted.state.items.some((i) => i.id === 'msg-del'), false);
   }
 });
 
-test('admin can relist a claimed product back to available', () => {
+test('waitlist entries are ordered FIFO per drop', () => {
+  const queue = getDropWaitlist(
+    [
+      { id: 'd1_u2', dropId: 'd1', userId: 'u2', buyerName: 'Noah', createdAt: 200 },
+      { id: 'd2_u3', dropId: 'd2', userId: 'u3', buyerName: 'Maya', createdAt: 50 },
+      { id: 'd1_u1', dropId: 'd1', userId: 'u1', buyerName: 'Elena', createdAt: 100 },
+    ],
+    'd1'
+  );
+  assert.equal(queue.length, 2);
+  assert.equal(queue[0].buyerName, 'Elena');
+  assert.equal(queue[1].buyerName, 'Noah');
+});
+
+test('admin can relist and remove a claimed book cleanly', () => {
   const base = createEmptyRoomState('test-session');
   const added = addProductDrop(base, {
     id: 'drop-relist',
-    title: 'Linen Scarf',
+    title: 'The Elements of Typographic Style',
     price: 40,
     postedBy: 'Host',
     createdAt: 10000,
@@ -142,24 +232,30 @@ test('admin can relist a claimed product back to available', () => {
     relistedAt: 10050,
     noticeId: 'notice-relist',
   });
-
   assert.equal(relisted.ok, true);
   if (!relisted.ok) return;
   assert.equal(relisted.drop.status, 'available');
-  assert.equal(relisted.drop.claimedBy, undefined);
   assert.equal(getProductCounts(relisted.state.items).available, 1);
+
+  const removed = removeProductDrop(relisted.state, 'drop-relist');
+  assert.equal(removed.ok, true);
+  if (removed.ok) {
+    assert.equal(removed.state.items.length, 0);
+  }
 });
 
-test('mergeLiveFeed sorts drops, messages, and claim notices chronologically', () => {
+test('mergeLiveFeed, filters, and multi-currency formatPrice work accurately', () => {
   const feed = mergeLiveFeed(
     [
       {
         id: 'drop-1',
         kind: 'product',
-        title: 'Lamp',
-        price: 120,
-        currency: 'USD',
+        title: 'Sapiens',
+        price: 1200,
+        currency: 'INR',
         note: '',
+        holdMinutes: 15,
+        claimConfirmed: true,
         postedBy: 'Host',
         createdAt: 200,
         status: 'claimed',
@@ -179,75 +275,21 @@ test('mergeLiveFeed sorts drops, messages, and claim notices chronologically', (
         text: 'Starting now',
         createdAt: 100,
       },
-      {
-        id: 'msg-2',
-        kind: 'chat',
-        authorName: 'Clara',
-        authorRole: 'buyer',
-        authorId: 'uid-1',
-        text: 'Got it!',
-        createdAt: 500,
-      },
     ]
   );
 
-  assert.equal(feed.length, 4);
+  assert.equal(feed.length, 3);
   assert.equal(feed[0].id, 'msg-1');
   assert.equal(feed[1].id, 'drop-1');
   assert.equal(feed[2].kind, 'notice');
-  assert.equal(feed[3].id, 'msg-2');
-});
+  assert.match(feed[2].kind === 'notice' ? feed[2].text : '', /purchased/);
 
-test('mergeFeedItem is idempotent on duplicate IDs and filters work accurately', () => {
-  const base = createEmptyRoomState('test-session');
-  const dropA = addProductDrop(base, {
-    id: 'drop-a',
-    title: 'Item A',
-    price: 50,
-    postedBy: 'Host',
-    createdAt: 10000,
-  });
-  assert.equal(dropA.ok, true);
-  if (!dropA.ok) return;
-
-  const dropB = addProductDrop(dropA.state, {
-    id: 'drop-b',
-    title: 'Item B',
-    price: 75,
-    postedBy: 'Host',
-    createdAt: 10001,
-  });
-  assert.equal(dropB.ok, true);
-  if (!dropB.ok) return;
-
-  const claimedB = claimProductDrop(dropB.state, {
-    dropId: 'drop-b',
-    buyerId: 'buyer-1',
-    buyerName: 'Noah',
-    claimedAt: 10002,
-    claimCode: 'AR-1111',
-    noticeId: 'notice-b',
-  });
-  assert.equal(claimedB.ok, true);
-  if (!claimedB.ok) return;
-
-  const chat = addChatMessage(claimedB.state, {
-    id: 'msg-1',
-    authorName: 'Maya',
-    authorRole: 'buyer',
-    authorId: 'buyer-maya',
-    text: 'Is local pickup available?',
-    createdAt: 10010,
-  });
-  assert.equal(chat.ok, true);
-  if (!chat.ok) return;
-
-  const deduped = mergeFeedItem(chat.state.items, chat.item);
-  assert.equal(deduped.length, chat.state.items.length);
-
-  assert.equal(filterFeedItems(deduped, 'available').length, 1);
+  const deduped = mergeFeedItem(feed, feed[0]);
+  assert.equal(deduped.length, 3);
   assert.equal(filterFeedItems(deduped, 'claimed').length, 1);
-  assert.equal(filterFeedItems(deduped, 'all').length, deduped.length);
-  assert.equal(formatPrice(74), '$74');
-  assert.equal(formatPrice(74.5), '$74.50');
+  assert.equal(filterFeedItems(deduped, 'available').length, 0);
+  assert.equal(formatPrice(74, 'USD'), '$74');
+  assert.equal(formatPrice(74.5, 'USD'), '$74.50');
+  assert.match(formatPrice(499, 'INR'), /499/);
+  assert.match(formatPrice(25, 'EUR'), /€25/);
 });

@@ -1752,6 +1752,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         openSignInModal(`Sign in with Google to claim "${drop.title}".`);
         return false;
       }
+      if (!user.emailVerified) {
+        showFeedback('Please verify your Google account email to claim books.', 'error');
+        return false;
+      }
 
       const safeName = (explicitBuyerName ?? buyerName)
         .replace(/\s+/g, ' ')
@@ -1780,10 +1784,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
 
       try {
         await runTransaction(db, async (tx) => {
-          const [snap, waitlistSnap] = await Promise.all([
-            tx.get(dropRef),
-            tx.get(myWaitlistRef),
-          ]);
+          const snap = await tx.get(dropRef);
           if (!snap.exists()) {
             throw new Error('DROP_NOT_FOUND');
           }
@@ -1803,6 +1804,8 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
               `ALREADY_CLAIMED:${String(data.claimedBy || 'another buyer')}`
             );
           }
+
+          const waitlistSnap = await tx.get(myWaitlistRef);
 
           if (isAvailable) {
             tx.update(dropRef, {

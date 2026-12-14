@@ -795,4 +795,17 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /match \/photos\/\{photoId\}/);
   assert.match(rulesText, /match \/waitlist\/\{entryId\}/);
   assert.match(rulesText, /allow delete: if isAdmin\(\) && isValidId\(roomId\) && isValidId\(dropId\);/);
+
+  // Regression guard: single-doc allow get on drops/waitlist/photos must allow resource == null
+  // so transactional tx.get(myWaitlistRef) during Buy Now never crashes with PERMISSION_DENIED.
+  const nullSafeGetMatches = rulesText.match(/\(resource == null \|\| existing\(\)\.roomId == roomId\)/g) ?? [];
+  assert.ok(
+    nullSafeGetMatches.length >= 5,
+    `Expected at least 5 null-safe subcollection allow get guards, found ${nullSafeGetMatches.length}`
+  );
+  assert.match(
+    rulesText,
+    /\(resource == null && isAdmin\(\)\)\s*\|\|\s*\(resource != null && existing\(\)\.roomId == roomId/
+  );
 });
+

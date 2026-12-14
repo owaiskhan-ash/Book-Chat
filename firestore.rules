@@ -52,6 +52,10 @@ service cloud.firestore {
       return condition is string && condition in ['', 'New', 'Like New', 'Good', 'Fair'];
     }
 
+    function isValidAgeGroup(ageGroup) {
+      return ageGroup is string && ageGroup in ['', '0-2 yrs', '3-5 yrs', '6-8 yrs', '9+ yrs'];
+    }
+
     function isValidHoldMinutes(mins) {
       return mins is number && mins in [0, 10, 15, 30, 60];
     }
@@ -110,14 +114,15 @@ service cloud.firestore {
           'claimCode', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'roomId', 'title', 'author', 'condition', 'price', 'currency', 'note',
-          'imageUrl', 'photoId', 'holdMinutes', 'claimConfirmed',
+          'roomId', 'title', 'author', 'ageGroup', 'condition', 'price', 'currency', 'note',
+          'imageUrl', 'photoId', 'videoUrl', 'videoId', 'holdMinutes', 'claimConfirmed',
           'postedBy', 'postedById', 'status', 'claimedBy', 'claimedById',
           'claimCode', 'createdAt', 'updatedAt', 'claimedAt'
         ])
         && isValidId(data.roomId) && data.roomId == roomId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && (!('author' in data) || (data.author is string && data.author.size() <= 80))
+        && (!('ageGroup' in data) || isValidAgeGroup(data.ageGroup))
         && (!('condition' in data) || isValidCondition(data.condition))
         && data.price is number && data.price > 0 && data.price <= 1000000
         && isValidCurrency(data.currency)
@@ -125,6 +130,8 @@ service cloud.firestore {
         && data.imageUrl is string && data.imageUrl.size() <= 500
         && (data.imageUrl == '' || data.imageUrl.matches('^https://.+$'))
         && (!('photoId' in data) || (data.photoId is string && data.photoId.size() <= 128 && (data.photoId == '' || data.photoId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && (data.videoUrl == '' || data.videoUrl.matches('^https://.+$'))))
+        && (!('videoId' in data) || (data.videoId is string && data.videoId.size() <= 128 && (data.videoId == '' || data.videoId.matches('^[a-zA-Z0-9_\\-]+$'))))
         && (!('holdMinutes' in data) || isValidHoldMinutes(data.holdMinutes))
         && (!('claimConfirmed' in data) || data.claimConfirmed is bool)
         && data.postedBy is string && data.postedBy.size() >= 1 && data.postedBy.size() <= 32
@@ -157,12 +164,13 @@ service cloud.firestore {
           'postedById', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'roomId', 'title', 'author', 'condition', 'price', 'currency', 'note',
-          'imageUrl', 'photoId', 'holdMinutes', 'postedById', 'createdAt', 'updatedAt'
+          'roomId', 'title', 'author', 'ageGroup', 'condition', 'price', 'currency', 'note',
+          'imageUrl', 'photoId', 'videoUrl', 'videoId', 'holdMinutes', 'postedById', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.roomId) && data.roomId == roomId
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && (!('author' in data) || (data.author is string && data.author.size() <= 80))
+        && (!('ageGroup' in data) || isValidAgeGroup(data.ageGroup))
         && (!('condition' in data) || isValidCondition(data.condition))
         && data.price is number && data.price > 0 && data.price <= 1000000
         && isValidCurrency(data.currency)
@@ -170,6 +178,8 @@ service cloud.firestore {
         && data.imageUrl is string && data.imageUrl.size() <= 500
         && (data.imageUrl == '' || data.imageUrl.matches('^https://.+$'))
         && (!('photoId' in data) || (data.photoId is string && data.photoId.size() <= 128 && (data.photoId == '' || data.photoId.matches('^[a-zA-Z0-9_\\-]+$'))))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 500 && (data.videoUrl == '' || data.videoUrl.matches('^https://.+$'))))
+        && (!('videoId' in data) || (data.videoId is string && data.videoId.size() <= 128 && (data.videoId == '' || data.videoId.matches('^[a-zA-Z0-9_\\-]+$'))))
         && (!('holdMinutes' in data) || isValidHoldMinutes(data.holdMinutes))
         && isValidId(data.postedById)
         && data.createdAt is timestamp
@@ -204,6 +214,18 @@ service cloud.firestore {
         && data.dataUrl.size() >= 30
         && data.dataUrl.size() <= 180000
         && data.dataUrl.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDropVideo(data, roomId) {
+      return data.keys().hasAll(['roomId', 'uploadedById', 'dataUrl', 'createdAt'])
+        && data.keys().hasOnly(['roomId', 'uploadedById', 'dataUrl', 'createdAt'])
+        && isValidId(data.roomId) && data.roomId == roomId
+        && isValidId(data.uploadedById)
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 30
+        && data.dataUrl.size() <= 900000
+        && data.dataUrl.matches('^data:video/(mp4|webm);base64,[A-Za-z0-9+/=]+$')
         && data.createdAt is timestamp;
     }
 
@@ -331,8 +353,8 @@ service cloud.firestore {
               isAdmin()
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt',
-                'claimConfirmed', 'updatedAt', 'title', 'author', 'condition',
-                'price', 'currency', 'note', 'imageUrl', 'photoId', 'holdMinutes'
+                'claimConfirmed', 'updatedAt', 'title', 'author', 'ageGroup', 'condition',
+                'price', 'currency', 'note', 'imageUrl', 'photoId', 'videoUrl', 'videoId', 'holdMinutes'
               ])
             )
             ||
@@ -358,6 +380,23 @@ service cloud.firestore {
               && incoming().claimedAt == request.time
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt'
+              ])
+              && isRoomActive(roomId)
+            )
+            ||
+            // Action 4: Winning buyer voluntarily releases their own unconfirmed hold
+            (
+              existing().status == 'claimed'
+              && (!('claimConfirmed' in existing()) || existing().claimConfirmed == false)
+              && existing().claimedById == request.auth.uid
+              && incoming().status == 'available'
+              && incoming().claimedBy == ''
+              && incoming().claimedById == ''
+              && incoming().claimCode == ''
+              && (!('claimConfirmed' in incoming()) || incoming().claimConfirmed == false)
+              && (!('claimedAt' in incoming()) || incoming().claimedAt == null)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'claimedBy', 'claimedById', 'claimCode', 'claimedAt', 'claimConfirmed', 'updatedAt'
               ])
               && isRoomActive(roomId)
             )
@@ -398,8 +437,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'author', 'condition', 'price', 'currency',
-            'note', 'imageUrl', 'photoId', 'holdMinutes', 'updatedAt'
+            'title', 'author', 'ageGroup', 'condition', 'price', 'currency',
+            'note', 'imageUrl', 'photoId', 'videoUrl', 'videoId', 'holdMinutes', 'updatedAt'
           ]);
 
         allow delete: if isAdmin() && isValidId(roomId) && isValidId(draftId);
@@ -414,7 +453,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(deliveryId)
           && (
-            (resource == null && isAdmin()) ||
+            (resource == null && (isAdmin() || deliveryId.matches('^.+_' + request.auth.uid + '$'))) ||
             (resource != null && existing().roomId == roomId && (isAdmin() || existing().buyerId == request.auth.uid))
           );
 
@@ -483,6 +522,32 @@ service cloud.firestore {
         allow update: if false;
 
         allow delete: if isAdmin() && isValidId(roomId) && isValidId(photoId);
+      }
+
+      // -------------------------------------------------------
+      // Subcollection: /rooms/{roomId}/videos/{videoId}
+      // -------------------------------------------------------
+      match /videos/{videoId} {
+        allow get: if isValidId(roomId)
+          && isValidId(videoId)
+          && (resource == null || existing().roomId == roomId)
+          && (isRoomActive(roomId) || isAdmin());
+
+        allow list: if isAdmin()
+          && isValidId(roomId)
+          && existing().roomId == roomId;
+
+        allow create: if isAdmin()
+          && isValidId(roomId)
+          && isValidId(videoId)
+          && isValidDropVideo(incoming(), roomId)
+          && incoming().uploadedById == request.auth.uid
+          && incoming().createdAt == request.time
+          && isRoomActive(roomId);
+
+        allow update: if false;
+
+        allow delete: if isAdmin() && isValidId(roomId) && isValidId(videoId);
       }
 
       // -------------------------------------------------------

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { BookOpen, Lock, MessageCircle } from 'lucide-react';
+import { BookOpen, ExternalLink, Film, Lock, MessageCircle } from 'lucide-react';
 import {
   buildWhatsAppCartMessage,
   buildWhatsAppCartUrl,
@@ -8,6 +8,7 @@ import {
   MAX_CONTACT_HANDLE_LENGTH,
   MAX_DELIVERY_NOTE_LENGTH,
   MAX_SHIPPING_ADDRESS_LENGTH,
+  parseBookVideoSource,
   validateDeliveryDetailsInput,
   type DeliveryDetailsItem,
   type ProductDropItem,
@@ -15,14 +16,17 @@ import {
   type WaitlistEntryItem,
 } from '../shared/dropEngine';
 import { formatTime } from '../utils/ephemeralCache';
+import type { PendingBuyerAction, SavedDeliveryDefaults } from '../hooks/useLiveDropRoom';
 
 interface ProductDropCardProps {
   drop: ProductDropItem;
   groupName?: string;
   isNewArrival?: boolean;
   uploadedPhotoUrl?: string;
+  uploadedVideoUrl?: string;
   waitlist: WaitlistEntryItem[];
   deliveryDetails?: DeliveryDetailsItem | null;
+  deliveryDefaults?: SavedDeliveryDefaults;
   myClaimedDrops?: ProductDropItem[];
   userWhatsapp?: string;
   hostWhatsapp?: string;
@@ -33,10 +37,13 @@ interface ProductDropCardProps {
   clientId: string;
   buyerName: string;
   isClaiming: boolean;
+  isReleasing?: boolean;
   isRemoving: boolean;
   isWaitlistBusy: boolean;
   isSavingDelivery?: boolean;
   onClaim: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
+  onReleaseClaim?: (drop: ProductDropItem) => Promise<boolean> | boolean;
+  onOpenCheckout?: () => void;
   onJoinWaitlist: (drop: ProductDropItem, explicitBuyerName?: string) => Promise<boolean> | boolean;
   onLeaveWaitlist: (dropId: string) => void;
   onSaveDeliveryDetails?: (
@@ -47,9 +54,9 @@ interface ProductDropCardProps {
   onPromoteNext: (drop: ProductDropItem) => void;
   onEdit: (drop: ProductDropItem) => void;
   onRelist: (dropId: string) => void;
-  onRemove: (dropId: string, dropTitle?: string, photoId?: string) => void;
+  onRemove: (dropId: string, dropTitle?: string, photoId?: string, videoId?: string) => void;
   onSwitchToBuyerPreview: () => void;
-  onRequireSignIn: (reason: string) => void;
+  onRequireSignIn: (reason: string, pendingAction?: PendingBuyerAction) => void;
 }
 
 export function ProductDropCard({
@@ -57,8 +64,10 @@ export function ProductDropCard({
   groupName = 'Book Store Drop',
   isNewArrival = false,
   uploadedPhotoUrl,
+  uploadedVideoUrl,
   waitlist,
   deliveryDetails = null,
+  deliveryDefaults,
   myClaimedDrops = [],
   userWhatsapp = '',
   hostWhatsapp = '',
@@ -69,10 +78,13 @@ export function ProductDropCard({
   clientId,
   buyerName,
   isClaiming,
+  isReleasing = false,
   isRemoving,
   isWaitlistBusy,
   isSavingDelivery = false,
   onClaim,
+  onReleaseClaim,
+  onOpenCheckout,
   onJoinWaitlist,
   onLeaveWaitlist,
   onSaveDeliveryDetails,
@@ -85,8 +97,10 @@ export function ProductDropCard({
   onRequireSignIn,
 }: ProductDropCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
   const [namePromptAction, setNamePromptAction] = useState<'buy' | 'waitlist' | null>(null);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [confirmingRelease, setConfirmingRelease] = useState(false);
   const [inlineName, setInlineName] = useState(buyerName);
   const [nameError, setNameError] = useState<string | null>(null);
   const [justClaimed, setJustClaimed] = useState(false);
@@ -109,9 +123,18 @@ export function ProductDropCard({
   const [deliveryError, setDeliveryError] = useState<string | null>(null);
 
   const openDeliveryForm = () => {
-    setContactHandle(deliveryDetails?.contactHandle || userWhatsapp || '');
-    setShippingAddress(deliveryDetails?.shippingAddress ?? '');
-    setDeliveryNote(deliveryDetails?.deliveryNote ?? '');
+    setContactHandle(
+      deliveryDetails?.contactHandle ||
+        deliveryDefaults?.contactHandle ||
+        userWhatsapp ||
+        ''
+    );
+    setShippingAddress(
+      deliveryDetails?.shippingAddress || deliveryDefaults?.shippingAddress || ''
+    );
+    setDeliveryNote(
+      deliveryDetails?.deliveryNote || deliveryDefaults?.deliveryNote || ''
+    );
     setDeliveryError(null);
     setDeliveryFormOpen(true);
   };
@@ -142,10 +165,16 @@ export function ProductDropCard({
   };
 
   const displayImageUrl = uploadedPhotoUrl || drop.imageUrl;
+  const activeVideoSource = uploadedVideoUrl || drop.videoUrl;
+  const parsedVideo = parseBookVideoSource(activeVideoSource);
 
   useEffect(() => {
     setImgFailed(false);
   }, [displayImageUrl]);
+
+  useEffect(() => {
+    setVideoFailed(false);
+  }, [activeVideoSource]);
 
   const isAvailable = drop.status === 'available';
   const isClaimedByMe =
@@ -168,7 +197,11 @@ export function ProductDropCard({
   const handleBuyClick = () => {
     if (isClaiming) return;
     if (!isSignedIn) {
-      onRequireSignIn(`Sign in with Google to claim "${drop.title}".`);
+      onRequireSignIn(`Sign in with Google to claim "${drop.title}" instantly.`, {
+        type: 'claim',
+        dropId: drop.id,
+        dropTitle: drop.title,
+      });
       return;
     }
     if (!buyerName.trim()) {
@@ -183,7 +216,11 @@ export function ProductDropCard({
   const handleJoinWaitlistClick = () => {
     if (isWaitlistBusy) return;
     if (!isSignedIn) {
-      onRequireSignIn(`Sign in with Google to join the waitlist for "${drop.title}".`);
+      onRequireSignIn(`Sign in with Google to join the waitlist for "${drop.title}".`, {
+        type: 'waitlist',
+        dropId: drop.id,
+        dropTitle: drop.title,
+      });
       return;
     }
     if (!buyerName.trim()) {
@@ -253,7 +290,14 @@ export function ProductDropCard({
         message: buildWhatsAppCartMessage({
           groupName,
           buyerName: buyerName || drop.claimedBy || 'Buyer',
-          buyerWhatsapp: userWhatsapp,
+          buyerWhatsapp:
+            userWhatsapp ||
+            deliveryDetails?.contactHandle ||
+            deliveryDefaults?.contactHandle,
+          shippingAddress:
+            deliveryDetails?.shippingAddress || deliveryDefaults?.shippingAddress,
+          deliveryNote:
+            deliveryDetails?.deliveryNote || deliveryDefaults?.deliveryNote,
           items: cartItemsForWhatsApp,
         }),
       })
@@ -271,11 +315,78 @@ export function ProductDropCard({
       data-testid={`product-drop-${drop.id}`}
       data-status={drop.status}
       data-anim={justClaimed ? 'claimed' : isNewArrival ? 'arriving' : 'idle'}
-      className={`my-4 max-w-xl overflow-hidden rounded-xl border bg-white transition-[border-color,background-color,box-shadow,transform] duration-300 ${
-        isAvailable ? 'border-zinc-200/90' : 'border-zinc-200/60 bg-zinc-50/40'
+      className={`my-4 max-w-xl overflow-hidden rounded-xl border transition-[border-color,background-color,box-shadow,transform] duration-300 ${
+        isClaimedByMe
+          ? 'border-emerald-200/90 bg-white'
+          : isAvailable
+            ? 'border-zinc-200/90 bg-white'
+            : 'border-zinc-200/60 bg-zinc-50/40'
       } ${animationClass}`}
     >
-      {displayImageUrl && (
+      {parsedVideo ? (
+        <div className="border-b border-zinc-200/70 bg-zinc-950">
+          {parsedVideo.kind === 'native' ? (
+            !videoFailed ? (
+              <video
+                src={parsedVideo.src}
+                poster={displayImageUrl && !imgFailed ? displayImageUrl : undefined}
+                controls
+                playsInline
+                preload="metadata"
+                onError={() => setVideoFailed(true)}
+                className={`max-h-[420px] w-full bg-zinc-950 object-contain transition-opacity duration-200 ${
+                  isAvailable ? 'opacity-100' : 'opacity-85'
+                }`}
+              />
+            ) : (
+              <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 bg-[#F4F3F1] p-6 text-center text-zinc-500">
+                <Film className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
+                <span className="text-xs font-medium text-zinc-700">{drop.title}</span>
+                {parsedVideo.externalUrl && (
+                  <a
+                    href={parsedVideo.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-950"
+                  >
+                    <span>Open book video</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            )
+          ) : (
+            <div className="bg-[#F4F3F1]">
+              <div className={parsedVideo.aspect === 'portrait' ? 'bg-zinc-950/95 py-2' : 'bg-zinc-950'}>
+                <iframe
+                  src={parsedVideo.embedUrl}
+                  title={`${drop.title} video`}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                  referrerPolicy="no-referrer"
+                  className={
+                    parsedVideo.aspect === 'portrait'
+                      ? 'mx-auto aspect-[9/16] max-h-[420px] w-full max-w-[260px] border-0'
+                      : 'aspect-video w-full border-0'
+                  }
+                />
+              </div>
+              <div className="flex items-center justify-between gap-3 border-t border-zinc-200/70 bg-white px-4 py-2 text-xs text-zinc-500">
+                <span>Book flip-through · {parsedVideo.provider}</span>
+                <a
+                  href={parsedVideo.externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-950 whitespace-nowrap"
+                >
+                  <span>Open on {parsedVideo.provider}</span>
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : displayImageUrl ? (
         <div className="relative aspect-[16/10] max-h-[340px] w-full overflow-hidden bg-[#F4F3F1]">
           {!imgFailed ? (
             <img
@@ -294,7 +405,7 @@ export function ProductDropCard({
             </div>
           )}
         </div>
-      )}
+      ) : null}
 
       <div className="p-5 sm:p-6">
         {/* Clean unboxed inline metadata */}
@@ -302,6 +413,12 @@ export function ProductDropCard({
           <span className={justClaimed ? 'animate-aire-status-pop' : undefined}>
             {renderStatusLabel()}
           </span>
+          {drop.ageGroup && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-zinc-700">{drop.ageGroup}</span>
+            </>
+          )}
           {drop.condition && (
             <>
               <span aria-hidden="true">·</span>
@@ -429,7 +546,7 @@ export function ProductDropCard({
                           type="button"
                           disabled={isRemoving}
                           onClick={() =>
-                            onRemove(drop.id, drop.title, drop.photoId)
+                            onRemove(drop.id, drop.title, drop.photoId, drop.videoId)
                           }
                           aria-label={`Confirm remove ${drop.title}`}
                           className="min-h-10 text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60 whitespace-nowrap shrink-0"
@@ -482,12 +599,12 @@ export function ProductDropCard({
                 <span className="text-xs text-zinc-600">
                   {isClaimedByMe
                     ? holdStatus.state === 'confirmed'
-                      ? `Confirmed. Mention Ref ${drop.claimCode} in chat for pickup or shipping.`
+                      ? `Confirmed. Ref ${drop.claimCode} is locked in for you.`
                       : holdStatus.state === 'expired'
-                        ? `Your hold expired. Another buyer can claim this book now.`
+                        ? 'Your hold expired. Another buyer can claim this book now.'
                         : holdStatus.state === 'active'
-                          ? `Held for you (${holdStatus.formatted} left). Mention Ref ${drop.claimCode} in chat to confirm.`
-                          : `Reserved for you. Mention Ref ${drop.claimCode} in chat to arrange pickup or shipping.`
+                          ? `Reserved in your cart (${holdStatus.formatted} left). Send on WhatsApp to confirm.`
+                          : `Reserved in your cart (Ref ${drop.claimCode}). Send on WhatsApp to confirm.`
                     : holdStatus.state === 'confirmed'
                       ? `Sold to ${drop.claimedBy}`
                       : waitlist.length > 0
@@ -498,6 +615,43 @@ export function ProductDropCard({
                           ? 'Previous hold expired. Open to claim now.'
                           : `Held by ${drop.claimedBy}`}
                 </span>
+
+                {/* Winning buyer self-release of accidental unconfirmed claim */}
+                {isClaimedByMe && !drop.claimConfirmed && onReleaseClaim && (
+                  <div className="flex items-center gap-3">
+                    {confirmingRelease ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isReleasing}
+                          onClick={async () => {
+                            const ok = await onReleaseClaim(drop);
+                            if (ok) setConfirmingRelease(false);
+                          }}
+                          className="min-h-8 text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isReleasing ? 'Releasing...' : 'Yes, release'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isReleasing}
+                          onClick={() => setConfirmingRelease(false)}
+                          className="min-h-8 text-xs text-zinc-500 hover:text-zinc-900 whitespace-nowrap"
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmingRelease(true)}
+                        className="min-h-8 text-xs text-zinc-400 hover:text-red-700 whitespace-nowrap"
+                      >
+                        Release hold
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Buyer / Guest actions on claimed books */}
                 {activeRole === 'buyer' && !drop.claimConfirmed && !isClaimedByMe && (
@@ -545,7 +699,7 @@ export function ProductDropCard({
                           type="button"
                           disabled={isRemoving}
                           onClick={() =>
-                            onRemove(drop.id, drop.title, drop.photoId)
+                            onRemove(drop.id, drop.title, drop.photoId, drop.videoId)
                           }
                           aria-label={`Confirm remove ${drop.title}`}
                           className="min-h-10 text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60 whitespace-nowrap shrink-0"
@@ -779,13 +933,25 @@ export function ProductDropCard({
                               : 'Send on WhatsApp'}
                           </span>
                         </a>
-                        <button
-                          type="button"
-                          onClick={openDeliveryForm}
-                          className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
-                        >
-                          Add Delivery Details
-                        </button>
+                        {onOpenCheckout ? (
+                          <button
+                            type="button"
+                            onClick={onOpenCheckout}
+                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                          >
+                            {cartItemsForWhatsApp.length > 1
+                              ? 'Quick Checkout'
+                              : 'Delivery & Checkout'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={openDeliveryForm}
+                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                          >
+                            Add Delivery Details
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}

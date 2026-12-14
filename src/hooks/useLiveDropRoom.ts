@@ -37,17 +37,21 @@ import {
   getDropGroupById,
   getDropWaitlist,
   isSupportedCurrency,
+  isValidAgeGroup,
   isValidBookCondition,
   isValidHoldMinutes,
   mergeLiveFeed,
   PHOTO_DATA_URL_PATTERN,
   MAX_PHOTO_DATA_URL_LENGTH,
+  VIDEO_DATA_URL_PATTERN,
+  MAX_VIDEO_DATA_URL_LENGTH,
   sanitizeDisplayName,
   validateChatInput,
   validateDeliveryDetailsInput,
   validateDropInput,
   validatePinnedNoteInput,
   validateWhatsAppNumber,
+  type AgeGroup,
   type BookCondition,
   type BookDraftItem,
   type ChatMessageItem,
@@ -73,9 +77,20 @@ export interface FeedbackBanner {
   message: string;
 }
 
+export type PendingBuyerAction =
+  | { type: 'claim'; dropId: string; dropTitle: string }
+  | { type: 'waitlist'; dropId: string; dropTitle: string };
+
+export interface SavedDeliveryDefaults {
+  contactHandle: string;
+  shippingAddress: string;
+  deliveryNote: string;
+}
+
 export interface BookDropPayload {
   title: string;
   author?: string;
+  ageGroup?: AgeGroup;
   condition?: BookCondition;
   price: string;
   currency: CurrencyCode;
@@ -83,10 +98,41 @@ export interface BookDropPayload {
   imageUrl?: string;
   photoDataUrl?: string | null;
   removeExistingPhoto?: boolean;
+  videoUrl?: string;
+  videoDataUrl?: string | null;
+  removeExistingVideo?: boolean;
   holdMinutes: HoldMinutes;
 }
 
 const CURRENCY_STORAGE_KEY = 'aire_preferred_currency';
+const DELIVERY_DEFAULTS_PREFIX = 'bookstore_delivery_defaults_';
+
+function loadDeliveryDefaults(uid: string): SavedDeliveryDefaults | null {
+  try {
+    const raw = window.localStorage.getItem(`${DELIVERY_DEFAULTS_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedDeliveryDefaults>;
+    if (typeof parsed !== 'object' || parsed === null) return null;
+    return {
+      contactHandle: typeof parsed.contactHandle === 'string' ? parsed.contactHandle : '',
+      shippingAddress: typeof parsed.shippingAddress === 'string' ? parsed.shippingAddress : '',
+      deliveryNote: typeof parsed.deliveryNote === 'string' ? parsed.deliveryNote : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistDeliveryDefaults(uid: string, defaults: SavedDeliveryDefaults): void {
+  try {
+    window.localStorage.setItem(
+      `${DELIVERY_DEFAULTS_PREFIX}${uid}`,
+      JSON.stringify(defaults)
+    );
+  } catch {
+    // ignore storage access issues
+  }
+}
 
 const EMPTY_GROUP_STATS: Record<DropGroupId, GroupSummaryStats> = {
   'group-12pm': { active: false, availableCount: 0, totalCount: 0 },
@@ -149,6 +195,8 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [signInModalOpen, setSignInModalOpen] = useState(false);
   const [authPromptReason, setAuthPromptReason] = useState<string | null>(null);
+  const [pendingBuyerAction, setPendingBuyerAction] = useState<PendingBuyerAction | null>(null);
+  const [savedDeliveryDefaults, setSavedDeliveryDefaults] = useState<SavedDeliveryDefaults | null>(null);
 
   const [isRoomAdmin, setIsRoomAdmin] = useState(false);
   const [activeRole, setActiveRole] = useState<UserRole>('buyer');
@@ -180,26 +228,31 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistEntryItem[]>([]);
   const [photoCache, setPhotoCache] = useState<Record<string, string>>({});
+  const [videoCache, setVideoCache] = useState<Record<string, string>>({});
   const [dropsLoaded, setDropsLoaded] = useState(false);
   const [messagesLoaded, setMessagesLoaded] = useState(false);
 
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [claimingDropId, setClaimingDropId] = useState<string | null>(null);
+  const [releasingDropId, setReleasingDropId] = useState<string | null>(null);
   const [removingDropId, setRemovingDropId] = useState<string | null>(null);
   const [waitlistBusyDropId, setWaitlistBusyDropId] = useState<string | null>(null);
   const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
   const [publishingDraftId, setPublishingDraftId] = useState<string | null>(null);
   const [savingDeliveryDropId, setSavingDeliveryDropId] = useState<string | null>(null);
+  const [savingCartDelivery, setSavingCartDelivery] = useState(false);
   const [savingPinnedNote, setSavingPinnedNote] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const feedbackTimerRef = useRef<number | null>(null);
   const fetchedPhotoKeysRef = useRef<Set<string>>(new Set());
+  const fetchedVideoKeysRef = useRef<Set<string>>(new Set());
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const currentUidRef = useRef<string | null>(null);
   const seenDropIdsRef = useRef<Set<string>>(new Set());
   const hasInitialDropSnapshotRef = useRef<boolean>(false);
   const pendingRegistrationWhatsappRef = useRef<string>('');
+  const pendingActionRef = useRef<PendingBuyerAction | null>(null);
   const whatsAppPromptDismissedUidRef = useRef<string | null>(null);
 
   if (fatalError) {
@@ -265,16 +318,24 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     };
   }, []);
 
-  const openSignInModal = useCallback((reason?: string) => {
-    setAuthError(null);
-    setAuthPromptReason(reason ?? null);
-    setSignInModalOpen(true);
-  }, []);
+  const openSignInModal = useCallback(
+    (reason?: string, pendingAction?: PendingBuyerAction) => {
+      setAuthError(null);
+      setAuthPromptReason(reason ?? null);
+      const nextPending = pendingAction ?? null;
+      pendingActionRef.current = nextPending;
+      setPendingBuyerAction(nextPending);
+      setSignInModalOpen(true);
+    },
+    []
+  );
 
   const closeSignInModal = useCallback(() => {
     if (signingIn) return;
     setSignInModalOpen(false);
     setAuthPromptReason(null);
+    pendingActionRef.current = null;
+    setPendingBuyerAction(null);
     setAuthError(null);
   }, [signingIn]);
 
@@ -336,12 +397,15 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   // Load or complete private user WhatsApp profile (/users/{uid}) on sign-in
   useEffect(() => {
     if (!authReady) return;
-    if (!user || !user.emailVerified) {
+      if (!user || !user.emailVerified) {
       setUserWhatsapp('');
       setUserProfileExists(false);
       setWhatsAppModalOpen(false);
+      setSavedDeliveryDefaults(null);
       return;
     }
+
+    setSavedDeliveryDefaults(loadDeliveryDefaults(user.uid));
 
     let cancelled = false;
     const userPath = `users/${user.uid}`;
@@ -380,19 +444,29 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           return;
         }
 
+        // Never interrupt a buyer mid-claim with a blocking registration popup
+        const hasPendingFastAction = Boolean(pendingActionRef.current);
+
         if (snap.exists()) {
           const data = snap.data();
           const savedNum =
             typeof data.whatsappNumber === 'string' ? data.whatsappNumber : '';
           setUserWhatsapp(savedNum);
           setUserProfileExists(true);
-          if (!savedNum && whatsAppPromptDismissedUidRef.current !== user.uid) {
+          if (
+            !savedNum &&
+            !hasPendingFastAction &&
+            whatsAppPromptDismissedUidRef.current !== user.uid
+          ) {
             setWhatsAppModalOpen(true);
           }
         } else {
           setUserWhatsapp('');
           setUserProfileExists(false);
-          if (whatsAppPromptDismissedUidRef.current !== user.uid) {
+          if (
+            !hasPendingFastAction &&
+            whatsAppPromptDismissedUidRef.current !== user.uid
+          ) {
             setWhatsAppModalOpen(true);
           }
         }
@@ -630,6 +704,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             isValidBookCondition(data.condition) && data.condition.length > 0
               ? data.condition
               : undefined;
+          const ageGroup: AgeGroup | undefined =
+            isValidAgeGroup(data.ageGroup) && data.ageGroup.length > 0
+              ? data.ageGroup
+              : undefined;
           const holdMinutes: HoldMinutes = isValidHoldMinutes(data.holdMinutes)
             ? data.holdMinutes
             : 0;
@@ -642,6 +720,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
               typeof data.author === 'string' && data.author.trim().length > 0
                 ? data.author.trim()
                 : undefined,
+            ageGroup,
             condition,
             price: Number(data.price ?? 0),
             currency,
@@ -653,6 +732,14 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             photoId:
               typeof data.photoId === 'string' && data.photoId.length > 0
                 ? data.photoId
+                : undefined,
+            videoUrl:
+              typeof data.videoUrl === 'string' && data.videoUrl.length > 0
+                ? data.videoUrl
+                : undefined,
+            videoId:
+              typeof data.videoId === 'string' && data.videoId.length > 0
+                ? data.videoId
                 : undefined,
             holdMinutes,
             claimConfirmed: Boolean(data.claimConfirmed),
@@ -807,6 +894,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             isValidBookCondition(data.condition) && data.condition.length > 0
               ? data.condition
               : undefined;
+          const ageGroup: AgeGroup | undefined =
+            isValidAgeGroup(data.ageGroup) && data.ageGroup.length > 0
+              ? data.ageGroup
+              : undefined;
           const holdMinutes: HoldMinutes = isValidHoldMinutes(data.holdMinutes)
             ? data.holdMinutes
             : 15;
@@ -818,6 +909,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
               typeof data.author === 'string' && data.author.trim().length > 0
                 ? data.author.trim()
                 : undefined,
+            ageGroup,
             condition,
             price: Number(data.price ?? 0),
             currency,
@@ -829,6 +921,14 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             photoId:
               typeof data.photoId === 'string' && data.photoId.length > 0
                 ? data.photoId
+                : undefined,
+            videoUrl:
+              typeof data.videoUrl === 'string' && data.videoUrl.length > 0
+                ? data.videoUrl
+                : undefined,
+            videoId:
+              typeof data.videoId === 'string' && data.videoId.length > 0
+                ? data.videoId
                 : undefined,
             holdMinutes,
             postedById: String(data.postedById ?? ''),
@@ -937,6 +1037,44 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         })
         .catch(() => {
           fetchedPhotoKeysRef.current.delete(cacheKey);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGroupId, drops, drafts, roomActive]);
+
+  // On-demand single-read fetch for uploaded book videos in the active group (drops + admin drafts)
+  useEffect(() => {
+    if (!roomActive || !activeGroupId) return;
+    const allVideoIds = [
+      ...drops.map((d) => d.videoId),
+      ...drafts.map((d) => d.videoId),
+    ];
+    const missingVideoIds = allVideoIds.filter((id): id is string => {
+      if (typeof id !== 'string' || id.length === 0) return false;
+      return !fetchedVideoKeysRef.current.has(`${activeGroupId}:${id}`);
+    });
+
+    if (missingVideoIds.length === 0) return;
+
+    let cancelled = false;
+    for (const videoId of missingVideoIds) {
+      const cacheKey = `${activeGroupId}:${videoId}`;
+      fetchedVideoKeysRef.current.add(cacheKey);
+      getDoc(doc(db, 'rooms', activeGroupId, 'videos', videoId))
+        .then((snap) => {
+          if (cancelled || !snap.exists()) return;
+          const dataUrl = snap.data().dataUrl;
+          if (typeof dataUrl === 'string' && dataUrl.length > 0) {
+            setVideoCache((prev) =>
+              prev[videoId] === dataUrl ? prev : { ...prev, [videoId]: dataUrl }
+            );
+          }
+        })
+        .catch(() => {
+          fetchedVideoKeysRef.current.delete(cacheKey);
         });
     }
 
@@ -1230,6 +1368,37 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     [isRoomAdmin, user]
   );
 
+  const uploadVideoDoc = useCallback(
+    async (roomId: DropGroupId, dataUrl: string): Promise<string> => {
+      if (!user || !isRoomAdmin) {
+        throw new Error('Only the room admin can upload book videos.');
+      }
+      if (
+        dataUrl.length > MAX_VIDEO_DATA_URL_LENGTH ||
+        !VIDEO_DATA_URL_PATTERN.test(dataUrl)
+      ) {
+        throw new Error('Video clip is invalid or too large. Try a shorter clip or paste a video link.');
+      }
+
+      const videoId = createDocId('video');
+      const videoPath = `rooms/${roomId}/videos/${videoId}`;
+      try {
+        await setDoc(doc(db, 'rooms', roomId, 'videos', videoId), {
+          roomId,
+          uploadedById: user.uid,
+          dataUrl,
+          createdAt: serverTimestamp(),
+        });
+        fetchedVideoKeysRef.current.add(`${roomId}:${videoId}`);
+        setVideoCache((prev) => ({ ...prev, [videoId]: dataUrl }));
+        return videoId;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, videoPath);
+      }
+    },
+    [isRoomAdmin, user]
+  );
+
   const dropProduct = useCallback(
     async (
       input: BookDropPayload
@@ -1247,11 +1416,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       const check = validateDropInput({
         title: input.title,
         author: input.author,
+        ageGroup: input.ageGroup,
         condition: input.condition,
         price: input.price,
         currency: input.currency,
         note: input.note,
         imageUrl: input.imageUrl,
+        videoUrl: input.videoUrl,
         holdMinutes: input.holdMinutes,
       });
       if (!check.valid) {
@@ -1273,6 +1444,18 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         }
       }
 
+      let videoId = '';
+      if (input.videoDataUrl) {
+        try {
+          videoId = await uploadVideoDoc(activeGroupId, input.videoDataUrl);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload video.',
+          };
+        }
+      }
+
       const dropId = createDocId('drop');
       const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
       const postedBy = sanitizeDisplayName(adminName, 'Host');
@@ -1282,12 +1465,15 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           roomId: activeGroupId,
           title: check.title,
           author: check.author,
+          ageGroup: check.ageGroup,
           condition: check.condition,
           price: check.price,
           currency: check.currency,
           note: check.note,
           imageUrl: photoId ? '' : check.imageUrl,
           photoId,
+          videoUrl: videoId ? '' : check.videoUrl,
+          videoId,
           holdMinutes: check.holdMinutes,
           claimConfirmed: false,
           postedBy,
@@ -1310,7 +1496,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         return { ok: false, error: 'Could not post book.' };
       }
     },
-    [activeGroupId, adminName, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, adminName, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, uploadVideoDoc, user]
   );
 
   const editProduct = useCallback(
@@ -1325,11 +1511,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       const check = validateDropInput({
         title: input.title,
         author: input.author,
+        ageGroup: input.ageGroup,
         condition: input.condition,
         price: input.price,
         currency: input.currency,
         note: input.note,
         imageUrl: input.imageUrl,
+        videoUrl: input.videoUrl,
         holdMinutes: input.holdMinutes,
       });
       if (!check.valid) {
@@ -1364,17 +1552,45 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         nextPhotoId = '';
       }
 
+      let nextVideoId = drop.videoId ?? '';
+      let nextVideoUrl = check.videoUrl;
+      let oldVideoToDelete: string | null = null;
+
+      if (input.videoDataUrl) {
+        try {
+          const uploadedId = await uploadVideoDoc(activeGroupId, input.videoDataUrl);
+          if (drop.videoId) {
+            oldVideoToDelete = drop.videoId;
+          }
+          nextVideoId = uploadedId;
+          nextVideoUrl = '';
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload video.',
+          };
+        }
+      } else if (input.removeExistingVideo || (check.videoUrl && drop.videoId)) {
+        if (drop.videoId) {
+          oldVideoToDelete = drop.videoId;
+        }
+        nextVideoId = '';
+      }
+
       const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
       try {
         await updateDoc(doc(db, 'rooms', activeGroupId, 'drops', drop.id), {
           title: check.title,
           author: check.author,
+          ageGroup: check.ageGroup,
           condition: check.condition,
           price: check.price,
           currency: check.currency,
           note: check.note,
           imageUrl: nextImageUrl,
           photoId: nextPhotoId,
+          videoUrl: nextVideoUrl,
+          videoId: nextVideoId,
           holdMinutes: check.holdMinutes,
           updatedAt: serverTimestamp(),
         });
@@ -1382,6 +1598,11 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         if (oldPhotoToDelete) {
           deleteDoc(
             doc(db, 'rooms', activeGroupId, 'photos', oldPhotoToDelete)
+          ).catch(() => undefined);
+        }
+        if (oldVideoToDelete) {
+          deleteDoc(
+            doc(db, 'rooms', activeGroupId, 'videos', oldVideoToDelete)
           ).catch(() => undefined);
         }
 
@@ -1396,7 +1617,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         return { ok: false, error: 'Could not save changes.' };
       }
     },
-    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, uploadVideoDoc, user]
   );
 
   const savePinnedNote = useCallback(
@@ -1449,11 +1670,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       const check = validateDropInput({
         title: input.title,
         author: input.author,
+        ageGroup: input.ageGroup,
         condition: input.condition,
         price: input.price,
         currency: input.currency,
         note: input.note,
         imageUrl: input.imageUrl,
+        videoUrl: input.videoUrl,
         holdMinutes: input.holdMinutes,
       });
       if (!check.valid) {
@@ -1475,6 +1698,18 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         }
       }
 
+      let videoId = '';
+      if (input.videoDataUrl) {
+        try {
+          videoId = await uploadVideoDoc(activeGroupId, input.videoDataUrl);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload video.',
+          };
+        }
+      }
+
       const draftId = createDocId('draft');
       const draftPath = `rooms/${activeGroupId}/drafts/${draftId}`;
       try {
@@ -1482,12 +1717,15 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           roomId: activeGroupId,
           title: check.title,
           author: check.author,
+          ageGroup: check.ageGroup,
           condition: check.condition,
           price: check.price,
           currency: check.currency,
           note: check.note,
           imageUrl: photoId ? '' : check.imageUrl,
           photoId,
+          videoUrl: videoId ? '' : check.videoUrl,
+          videoId,
           holdMinutes: check.holdMinutes,
           postedById: user.uid,
           createdAt: serverTimestamp(),
@@ -1504,7 +1742,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         return { ok: false, error: 'Could not save draft.' };
       }
     },
-    [activeGroupId, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, isRoomAdmin, roomActive, showFeedback, uploadPhotoDoc, uploadVideoDoc, user]
   );
 
   const updateDraft = useCallback(
@@ -1519,11 +1757,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       const check = validateDropInput({
         title: input.title,
         author: input.author,
+        ageGroup: input.ageGroup,
         condition: input.condition,
         price: input.price,
         currency: input.currency,
         note: input.note,
         imageUrl: input.imageUrl,
+        videoUrl: input.videoUrl,
         holdMinutes: input.holdMinutes,
       });
       if (!check.valid) {
@@ -1558,17 +1798,45 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         nextPhotoId = '';
       }
 
+      let nextVideoId = draft.videoId ?? '';
+      let nextVideoUrl = check.videoUrl;
+      let oldVideoToDelete: string | null = null;
+
+      if (input.videoDataUrl) {
+        try {
+          const uploadedId = await uploadVideoDoc(activeGroupId, input.videoDataUrl);
+          if (draft.videoId) {
+            oldVideoToDelete = draft.videoId;
+          }
+          nextVideoId = uploadedId;
+          nextVideoUrl = '';
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Could not upload video.',
+          };
+        }
+      } else if (input.removeExistingVideo || (check.videoUrl && draft.videoId)) {
+        if (draft.videoId) {
+          oldVideoToDelete = draft.videoId;
+        }
+        nextVideoId = '';
+      }
+
       const draftPath = `rooms/${activeGroupId}/drafts/${draft.id}`;
       try {
         await updateDoc(doc(db, 'rooms', activeGroupId, 'drafts', draft.id), {
           title: check.title,
           author: check.author,
+          ageGroup: check.ageGroup,
           condition: check.condition,
           price: check.price,
           currency: check.currency,
           note: check.note,
           imageUrl: nextImageUrl,
           photoId: nextPhotoId,
+          videoUrl: nextVideoUrl,
+          videoId: nextVideoId,
           holdMinutes: check.holdMinutes,
           updatedAt: serverTimestamp(),
         });
@@ -1578,17 +1846,25 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             doc(db, 'rooms', activeGroupId, 'photos', oldPhotoToDelete)
           ).catch(() => undefined);
         }
+        if (oldVideoToDelete) {
+          deleteDoc(
+            doc(db, 'rooms', activeGroupId, 'videos', oldVideoToDelete)
+          ).catch(() => undefined);
+        }
 
         const updatedDraft: BookDraftItem = {
           ...draft,
           title: check.title,
           author: check.author || undefined,
+          ageGroup: check.ageGroup || undefined,
           condition: check.condition || undefined,
           price: check.price,
           currency: check.currency,
           note: check.note,
           imageUrl: nextImageUrl || undefined,
           photoId: nextPhotoId || undefined,
+          videoUrl: nextVideoUrl || undefined,
+          videoId: nextVideoId || undefined,
           holdMinutes: check.holdMinutes,
           updatedAt: Date.now(),
         };
@@ -1604,7 +1880,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         return { ok: false, error: 'Could not update draft.' };
       }
     },
-    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, user]
+    [activeGroupId, isRoomAdmin, showFeedback, uploadPhotoDoc, uploadVideoDoc, user]
   );
 
   const deleteDraft = useCallback(
@@ -1616,6 +1892,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         batch.delete(doc(db, 'rooms', activeGroupId, 'drafts', draft.id));
         if (draft.photoId) {
           batch.delete(doc(db, 'rooms', activeGroupId, 'photos', draft.photoId));
+        }
+        if (draft.videoId) {
+          batch.delete(doc(db, 'rooms', activeGroupId, 'videos', draft.videoId));
         }
         await batch.commit();
         showFeedback(`Deleted draft "${draft.title}".`, 'neutral');
@@ -1644,12 +1923,15 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           roomId: activeGroupId,
           title: draft.title,
           author: draft.author ?? '',
+          ageGroup: draft.ageGroup ?? '',
           condition: draft.condition ?? '',
           price: draft.price,
           currency: draft.currency,
           note: draft.note ?? '',
           imageUrl: draft.photoId ? '' : (draft.imageUrl ?? ''),
           photoId: draft.photoId ?? '',
+          videoUrl: draft.videoId ? '' : (draft.videoUrl ?? ''),
+          videoId: draft.videoId ?? '',
           holdMinutes: draft.holdMinutes ?? 15,
           claimConfirmed: false,
           postedBy,
@@ -1722,6 +2004,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
             updatedAt: serverTimestamp(),
           });
         }
+        const nextDefaults: SavedDeliveryDefaults = {
+          contactHandle: check.contactHandle,
+          shippingAddress: check.shippingAddress,
+          deliveryNote: check.deliveryNote,
+        };
+        persistDeliveryDefaults(user.uid, nextDefaults);
+        setSavedDeliveryDefaults(nextDefaults);
         showFeedback('Delivery details shared privately with the host.', 'success');
         return { ok: true };
       } catch (error) {
@@ -1742,6 +2031,93 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     [activeGroupId, deliveries, showFeedback, user]
   );
 
+  const saveCartDeliveryDetails = useCallback(
+    async (
+      claimedDrops: ProductDropItem[],
+      input: { contactHandle: string; shippingAddress: string; deliveryNote: string }
+    ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!activeGroupId || !user || !user.emailVerified) {
+        return { ok: false, error: 'Sign in with Google to save delivery details.' };
+      }
+      const myDrops = claimedDrops.filter(
+        (d) => d.status === 'claimed' && d.claimedById === user.uid
+      );
+      if (myDrops.length === 0) {
+        return { ok: false, error: 'Claim at least one book first.' };
+      }
+
+      const check = validateDeliveryDetailsInput(input);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+
+      setSavingCartDelivery(true);
+      const basePath = `rooms/${activeGroupId}/deliveries`;
+      try {
+        const batch = writeBatch(db);
+        for (const drop of myDrops) {
+          const deliveryId = `${drop.id}_${user.uid}`;
+          const deliveryRef = doc(db, 'rooms', activeGroupId, 'deliveries', deliveryId);
+          const existingDelivery = deliveries.find((d) => d.id === deliveryId);
+          if (existingDelivery) {
+            batch.update(deliveryRef, {
+              contactHandle: check.contactHandle,
+              shippingAddress: check.shippingAddress,
+              deliveryNote: check.deliveryNote,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(deliveryRef, {
+              roomId: activeGroupId,
+              dropId: drop.id,
+              buyerId: user.uid,
+              contactHandle: check.contactHandle,
+              shippingAddress: check.shippingAddress,
+              deliveryNote: check.deliveryNote,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        await batch.commit();
+
+        const nextDefaults: SavedDeliveryDefaults = {
+          contactHandle: check.contactHandle,
+          shippingAddress: check.shippingAddress,
+          deliveryNote: check.deliveryNote,
+        };
+        persistDeliveryDefaults(user.uid, nextDefaults);
+        setSavedDeliveryDefaults(nextDefaults);
+
+        // If contactHandle is a valid WhatsApp number and user hasn't saved one yet, save quietly to profile
+        if (!userWhatsapp) {
+          const waCheck = validateWhatsAppNumber(check.contactHandle);
+          if (waCheck.valid) {
+            void saveUserWhatsapp(waCheck.normalized);
+          }
+        }
+
+        showFeedback(
+          myDrops.length === 1
+            ? 'Delivery details saved privately for your order.'
+            : `Delivery details saved for all ${myDrops.length} books in your cart.`,
+          'success'
+        );
+        return { ok: true };
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.WRITE, basePath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return { ok: false, error: 'Could not save delivery details.' };
+      } finally {
+        setSavingCartDelivery(false);
+      }
+    },
+    [activeGroupId, deliveries, saveUserWhatsapp, showFeedback, user, userWhatsapp]
+  );
+
   const claimProduct = useCallback(
     async (
       drop: ProductDropItem,
@@ -1749,7 +2125,11 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     ): Promise<boolean> => {
       if (!activeGroupId) return false;
       if (!user) {
-        openSignInModal(`Sign in with Google to claim "${drop.title}".`);
+        openSignInModal(`Sign in with Google to claim "${drop.title}" instantly.`, {
+          type: 'claim',
+          dropId: drop.id,
+          dropTitle: drop.title,
+        });
         return false;
       }
       if (!user.emailVerified) {
@@ -1833,7 +2213,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
           }
         });
 
-        showFeedback(`You claimed ${drop.title} (${claimCode}).`, 'success');
+        showFeedback(`Reserved "${drop.title}" (${claimCode}). Added to your cart.`, 'success');
         return true;
       } catch (error) {
         if (error instanceof Error) {
@@ -1858,6 +2238,41 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       }
     },
     [activeGroupId, buyerName, openSignInModal, showFeedback, user]
+  );
+
+  const releaseOwnClaim = useCallback(
+    async (drop: ProductDropItem): Promise<boolean> => {
+      if (!activeGroupId || !user || !user.emailVerified) return false;
+      if (drop.status !== 'claimed' || drop.claimedById !== user.uid || drop.claimConfirmed) {
+        return false;
+      }
+
+      const dropPath = `rooms/${activeGroupId}/drops/${drop.id}`;
+      setReleasingDropId(drop.id);
+      try {
+        await updateDoc(doc(db, 'rooms', activeGroupId, 'drops', drop.id), {
+          status: 'available',
+          claimConfirmed: false,
+          claimedBy: '',
+          claimedById: '',
+          claimCode: '',
+          claimedAt: deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+        showFeedback(`Released "${drop.title}" back to the room.`, 'neutral');
+        return true;
+      } catch (error) {
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return false;
+      } finally {
+        setReleasingDropId((curr) => (curr === drop.id ? null : curr));
+      }
+    },
+    [activeGroupId, showFeedback, user]
   );
 
   const confirmSale = useCallback(
@@ -1894,7 +2309,11 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     async (drop: ProductDropItem, explicitBuyerName?: string): Promise<boolean> => {
       if (!activeGroupId) return false;
       if (!user) {
-        openSignInModal(`Sign in with Google to join the waitlist for "${drop.title}".`);
+        openSignInModal(`Sign in with Google to join the waitlist for "${drop.title}".`, {
+          type: 'waitlist',
+          dropId: drop.id,
+          dropTitle: drop.title,
+        });
         return false;
       }
 
@@ -2040,7 +2459,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
   );
 
   const removeProduct = useCallback(
-    async (dropId: string, dropTitle?: string, photoId?: string) => {
+    async (dropId: string, dropTitle?: string, photoId?: string, videoId?: string) => {
       if (!activeGroupId || !user || !isRoomAdmin) return;
       const dropPath = `rooms/${activeGroupId}/drops/${dropId}`;
       setRemovingDropId(dropId);
@@ -2051,6 +2470,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
       batch.delete(doc(db, 'rooms', activeGroupId, 'drops', dropId));
       if (photoId) {
         batch.delete(doc(db, 'rooms', activeGroupId, 'photos', photoId));
+      }
+      if (videoId) {
+        batch.delete(doc(db, 'rooms', activeGroupId, 'videos', videoId));
       }
       for (const entry of dropWaitlist) {
         batch.delete(doc(db, 'rooms', activeGroupId, 'waitlist', entry.id));
@@ -2111,11 +2533,16 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         ),
       ]);
 
-      // Only delete photos referenced by cleared live drops (keep draft photos intact)
+      // Only delete photos & videos referenced by cleared live drops (keep draft media intact)
       const dropPhotoRefs = dropsSnap.docs
         .map((d) => d.data().photoId)
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
         .map((photoId) => doc(db, 'rooms', activeGroupId, 'photos', photoId));
+
+      const dropVideoRefs = dropsSnap.docs
+        .map((d) => d.data().videoId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        .map((videoId) => doc(db, 'rooms', activeGroupId, 'videos', videoId));
 
       const allRefs = [
         ...dropsSnap.docs.map((d) => d.ref),
@@ -2123,6 +2550,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
         ...waitlistSnap.docs.map((d) => d.ref),
         ...deliveriesSnap.docs.map((d) => d.ref),
         ...dropPhotoRefs,
+        ...dropVideoRefs,
       ];
       if (allRefs.length === 0) {
         showFeedback('This group is already clear.', 'neutral');
@@ -2146,6 +2574,53 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     }
   }, [activeGroupId, isRoomAdmin, showFeedback, user]);
 
+  // Execute intent-preserving instant claim/waitlist immediately after Google sign-in
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !roomActive || !dropsLoaded) {
+      return;
+    }
+    const pending = pendingActionRef.current;
+    if (!pending) return;
+
+    pendingActionRef.current = null;
+    setPendingBuyerAction(null);
+
+    const targetDrop = drops.find((d) => d.id === pending.dropId);
+    if (!targetDrop) return;
+
+    const resolvedName = sanitizeDisplayName(
+      buyerName || user.displayName || '',
+      'Buyer'
+    );
+
+    if (pending.type === 'claim') {
+      void claimProduct(targetDrop, resolvedName);
+    } else if (pending.type === 'waitlist') {
+      void joinWaitlist(targetDrop, resolvedName);
+    }
+  }, [authReady, buyerName, claimProduct, drops, dropsLoaded, joinWaitlist, roomActive, user]);
+
+  // Effective buyer delivery defaults (prefer latest room submission, fall back to saved local defaults + WhatsApp)
+  const effectiveDeliveryDefaults = useMemo<SavedDeliveryDefaults>(() => {
+    const myDeliveries = user
+      ? deliveries
+          .filter((d) => d.buyerId === user.uid)
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      : [];
+    const latest = myDeliveries[0];
+    return {
+      contactHandle:
+        latest?.contactHandle ||
+        savedDeliveryDefaults?.contactHandle ||
+        userWhatsapp ||
+        '',
+      shippingAddress:
+        latest?.shippingAddress || savedDeliveryDefaults?.shippingAddress || '',
+      deliveryNote:
+        latest?.deliveryNote || savedDeliveryDefaults?.deliveryNote || '',
+    };
+  }, [deliveries, savedDeliveryDefaults, user, userWhatsapp]);
+
   const hasHydrated =
     authReady &&
     (!activeGroupId ||
@@ -2159,6 +2634,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     authError,
     signInModalOpen,
     authPromptReason,
+    pendingBuyerAction,
     openSignInModal,
     closeSignInModal,
     handleSignIn,
@@ -2169,8 +2645,10 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     drops,
     drafts,
     deliveries,
+    effectiveDeliveryDefaults,
     waitlist,
     photoCache,
+    videoCache,
     pinnedNote,
     hostWhatsapp,
     userWhatsapp,
@@ -2190,11 +2668,13 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     hasHydrated,
     feedback,
     claimingDropId,
+    releasingDropId,
     removingDropId,
     waitlistBusyDropId,
     deletingMessageId,
     publishingDraftId,
     savingDeliveryDropId,
+    savingCartDelivery,
     savingPinnedNote,
     dismissFeedback: () => setFeedback(null),
     openWhatsAppModal,
@@ -2213,7 +2693,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     deleteDraft,
     publishDraft,
     saveDeliveryDetails,
+    saveCartDeliveryDetails,
     claimProduct,
+    releaseOwnClaim,
     confirmSale,
     joinWaitlist,
     leaveWaitlist,

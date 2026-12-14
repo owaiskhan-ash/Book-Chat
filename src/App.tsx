@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Pin, Search, X } from 'lucide-react';
 import {
+  AGE_GROUPS,
+  AGE_GROUP_LABELS,
   filterFeedItems,
   getDropGroupById,
   getDropWaitlist,
   getProductCounts,
   MAX_PINNED_NOTE_LENGTH,
   parseGroupFromSearch,
+  type AgeGroupFilter,
   type BookDraftItem,
   type DropGroupId,
   type FeedFilter,
@@ -22,6 +25,8 @@ import { RightRail } from './components/RightRail';
 import { ChatComposer } from './components/ChatComposer';
 import { SignInModal } from './components/SignInModal';
 import { WhatsAppRegistrationModal } from './components/WhatsAppRegistrationModal';
+import { StickyCartBar } from './components/StickyCartBar';
+import { QuickCheckoutModal } from './components/QuickCheckoutModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
@@ -41,6 +46,7 @@ export default function App() {
     authError,
     signInModalOpen,
     authPromptReason,
+    pendingBuyerAction,
     openSignInModal,
     closeSignInModal,
     handleSignIn,
@@ -51,8 +57,10 @@ export default function App() {
     drops,
     drafts,
     deliveries,
+    effectiveDeliveryDefaults,
     waitlist,
     photoCache,
+    videoCache,
     pinnedNote,
     hostWhatsapp,
     userWhatsapp,
@@ -71,11 +79,13 @@ export default function App() {
     hasHydrated,
     feedback,
     claimingDropId,
+    releasingDropId,
     removingDropId,
     waitlistBusyDropId,
     deletingMessageId,
     publishingDraftId,
     savingDeliveryDropId,
+    savingCartDelivery,
     savingPinnedNote,
     dismissFeedback,
     openWhatsAppModal,
@@ -94,7 +104,9 @@ export default function App() {
     deleteDraft,
     publishDraft,
     saveDeliveryDetails,
+    saveCartDeliveryDetails,
     claimProduct,
+    releaseOwnClaim,
     confirmSale,
     joinWaitlist,
     leaveWaitlist,
@@ -107,11 +119,13 @@ export default function App() {
   const isSignedIn = Boolean(user);
 
   const [filter, setFilter] = useState<FeedFilter>('all');
+  const [ageGroupFilter, setAgeGroupFilter] = useState<AgeGroupFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [editingPinnedNote, setEditingPinnedNote] = useState(false);
   const [pinnedNoteDraft, setPinnedNoteDraft] = useState('');
   const [pinnedNoteError, setPinnedNoteError] = useState<string | null>(null);
   const [dropModalOpen, setDropModalOpen] = useState(false);
+  const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [editingDrop, setEditingDrop] = useState<ProductDropItem | null>(null);
   const [editingDraft, setEditingDraft] = useState<BookDraftItem | null>(null);
   const [defaultSaveAsDraft, setDefaultSaveAsDraft] = useState(false);
@@ -142,6 +156,7 @@ export default function App() {
     (groupId: DropGroupId) => {
       setActiveGroupId(groupId);
       setFilter('all');
+      setAgeGroupFilter('all');
       setSearchQuery('');
       setEditingPinnedNote(false);
       setMobileDrawerOpen(false);
@@ -153,10 +168,12 @@ export default function App() {
   const handleGoHome = useCallback(() => {
     setActiveGroupId(null);
     setFilter('all');
+    setAgeGroupFilter('all');
     setSearchQuery('');
     setEditingPinnedNote(false);
     setMobileDrawerOpen(false);
     setDropModalOpen(false);
+    setCheckoutModalOpen(false);
     setEditingDrop(null);
     setEditingDraft(null);
     setDefaultSaveAsDraft(false);
@@ -178,8 +195,8 @@ export default function App() {
 
   const counts = useMemo(() => getProductCounts(items), [items]);
   const visibleItems = useMemo(
-    () => filterFeedItems(items, filter, searchQuery),
-    [items, filter, searchQuery]
+    () => filterFeedItems(items, filter, searchQuery, ageGroupFilter),
+    [items, filter, searchQuery, ageGroupFilter]
   );
 
   const availableDrops = useMemo(
@@ -249,17 +266,21 @@ export default function App() {
     if (
       items.length > prevItemCountRef.current &&
       filter === 'all' &&
+      ageGroupFilter === 'all' &&
       !searchQuery.trim()
     ) {
       feedEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
     prevItemCountRef.current = items.length;
-  }, [items.length, filter, searchQuery]);
+  }, [items.length, filter, ageGroupFilter, searchQuery]);
 
   const handleJumpToDrop = (dropId: string) => {
     setMobileDrawerOpen(false);
     if (searchQuery.trim()) {
       setSearchQuery('');
+    }
+    if (ageGroupFilter !== 'all') {
+      setAgeGroupFilter('all');
     }
     if (filter === 'claimed') {
       setFilter('all');
@@ -386,6 +407,7 @@ export default function App() {
         <SignInModal
           open={signInModalOpen}
           reason={authPromptReason}
+          pendingAction={pendingBuyerAction}
           signingIn={signingIn}
           error={authError}
           onSignIn={handleSignIn}
@@ -409,6 +431,7 @@ export default function App() {
         onFilterChange={setFilter}
         availableCount={counts.available}
         claimedCount={counts.claimed}
+        cartCount={myClaimedDrops.length}
         isSignedIn={isSignedIn}
         isRoomAdmin={isRoomAdmin}
         activeRole={activeRole}
@@ -418,6 +441,7 @@ export default function App() {
         onToggleSound={toggleSound}
         onGoHome={handleGoHome}
         onOpenDropModal={handleOpenCreateModal}
+        onOpenCheckout={() => setCheckoutModalOpen(true)}
         onReturnToAdmin={() => switchViewRole('admin')}
         onFocusName={handleFocusName}
         onOpenSignIn={() => openSignInModal()}
@@ -559,37 +583,71 @@ export default function App() {
             </div>
           ) : null}
 
-          {/* Clean Hairline Book Search Bar (non-sticky) */}
+          {/* Clean Hairline Book Search Bar & Age Group Filter (non-sticky) */}
           {hasHydrated && roomActive && (
-            <div className="flex items-center gap-2.5 border-b border-zinc-200/60 py-2">
-              <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
-              <label htmlFor="book-search-input" className="sr-only">
-                Search books by title or author
-              </label>
-              <input
-                id="book-search-input"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search books by title or author..."
-                className="min-h-8 w-full bg-transparent text-xs sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
-              />
-              {searchQuery.trim() && (
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono text-[11px] tabular-nums text-zinc-400 whitespace-nowrap">
-                    {visibleItems.length} {visibleItems.length === 1 ? 'match' : 'matches'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear book search"
-                    className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              )}
-            </div>
+            <>
+              <div className="flex items-center gap-2.5 border-b border-zinc-200/60 py-2">
+                <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" aria-hidden="true" />
+                <label htmlFor="book-search-input" className="sr-only">
+                  Search books by title, author, or age group
+                </label>
+                <input
+                  id="book-search-input"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search books by title, author, or age..."
+                  className="min-h-8 w-full bg-transparent text-xs sm:text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                />
+                {searchQuery.trim() && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] tabular-nums text-zinc-400 whitespace-nowrap">
+                      {visibleItems.length} {visibleItems.length === 1 ? 'match' : 'matches'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear book search"
+                      className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-900"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                role="group"
+                aria-label="Filter books by age group"
+                data-testid="age-filter-bar"
+                className="flex items-center gap-1 overflow-x-auto border-b border-zinc-200/60 py-2"
+              >
+                <span className="mr-1.5 text-[11px] font-medium text-zinc-400 whitespace-nowrap shrink-0">
+                  Age:
+                </span>
+                {(['all', ...AGE_GROUPS.filter((g): g is Exclude<typeof g, ''> => Boolean(g))] as AgeGroupFilter[]).map(
+                  (option) => {
+                    const isSelected = ageGroupFilter === option;
+                    return (
+                      <button
+                        key={option}
+                        type="button"
+                        aria-pressed={isSelected}
+                        data-testid={`age-filter-${option}`}
+                        onClick={() => setAgeGroupFilter(option)}
+                        className={`min-h-8 rounded-md px-2.5 py-1 text-xs transition-colors whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? 'bg-zinc-900 font-medium text-white'
+                            : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+                        }`}
+                      >
+                        {option === 'all' ? 'All ages' : AGE_GROUP_LABELS[option].short}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </>
           )}
 
           {/* Subtle non-blocking feedback notice */}
@@ -658,15 +716,17 @@ export default function App() {
                 <h1 className="mt-2 font-display text-2xl font-medium text-zinc-900 text-balance">
                   {searchQuery.trim()
                     ? `No books matching "${searchQuery.trim()}"`
-                    : filter === 'available'
-                      ? 'No available books right now'
-                      : filter === 'claimed'
-                        ? 'No claimed books yet'
-                        : `${activeGroup.name} is ready`}
+                    : ageGroupFilter !== 'all'
+                      ? `No ${ageGroupFilter} books right now`
+                      : filter === 'available'
+                        ? 'No available books right now'
+                        : filter === 'claimed'
+                          ? 'No claimed books yet'
+                          : `${activeGroup.name} is ready`}
                 </h1>
                 <p className="mt-2 max-w-sm text-sm leading-relaxed text-zinc-500">
-                  {searchQuery.trim()
-                    ? 'Try a different title or author, or clear the search to view the full room.'
+                  {searchQuery.trim() || ageGroupFilter !== 'all'
+                    ? 'Try another age group or clear your filters to view every book in the room.'
                     : filter === 'all'
                       ? activeRole === 'admin'
                         ? 'Post a book live into chat or prepare drafts in the right rail ahead of the drop.'
@@ -675,13 +735,20 @@ export default function App() {
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                  {searchQuery.trim() ? (
+                  {searchQuery.trim() || ageGroupFilter !== 'all' ? (
                     <button
                       type="button"
-                      onClick={() => setSearchQuery('')}
+                      onClick={() => {
+                        setSearchQuery('');
+                        setAgeGroupFilter('all');
+                      }}
                       className="min-h-10 rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-800 hover:border-zinc-400"
                     >
-                      Clear Search
+                      {searchQuery.trim() && ageGroupFilter !== 'all'
+                        ? 'Clear Filters'
+                        : ageGroupFilter !== 'all'
+                          ? 'Show All Ages'
+                          : 'Clear Search'}
                     </button>
                   ) : filter !== 'all' ? (
                     <button
@@ -710,6 +777,9 @@ export default function App() {
                     const uploadedPhotoUrl = item.photoId
                       ? photoCache[item.photoId]
                       : undefined;
+                    const uploadedVideoUrl = item.videoId
+                      ? videoCache[item.videoId]
+                      : undefined;
                     const dropDelivery =
                       item.status === 'claimed' && item.claimedById
                         ? deliveries.find(
@@ -726,8 +796,10 @@ export default function App() {
                         groupName={activeGroup.name}
                         isNewArrival={arrivingIds.has(item.id)}
                         uploadedPhotoUrl={uploadedPhotoUrl}
+                        uploadedVideoUrl={uploadedVideoUrl}
                         waitlist={dropWaitlist}
                         deliveryDetails={dropDelivery}
+                        deliveryDefaults={effectiveDeliveryDefaults}
                         myClaimedDrops={myClaimedDrops}
                         userWhatsapp={userWhatsapp}
                         hostWhatsapp={hostWhatsapp}
@@ -738,10 +810,13 @@ export default function App() {
                         clientId={clientId}
                         buyerName={buyerName}
                         isClaiming={claimingDropId === item.id}
+                        isReleasing={releasingDropId === item.id}
                         isRemoving={removingDropId === item.id}
                         isWaitlistBusy={waitlistBusyDropId === item.id}
                         isSavingDelivery={savingDeliveryDropId === item.id}
                         onClaim={claimProduct}
+                        onReleaseClaim={releaseOwnClaim}
+                        onOpenCheckout={() => setCheckoutModalOpen(true)}
                         onJoinWaitlist={joinWaitlist}
                         onLeaveWaitlist={leaveWaitlist}
                         onSaveDeliveryDetails={saveDeliveryDetails}
@@ -751,7 +826,9 @@ export default function App() {
                         onRelist={relistProduct}
                         onRemove={removeProduct}
                         onSwitchToBuyerPreview={() => switchViewRole('buyer')}
-                        onRequireSignIn={(reason) => openSignInModal(reason)}
+                        onRequireSignIn={(reason, pending) =>
+                          openSignInModal(reason, pending)
+                        }
                       />
                     );
                   }
@@ -868,6 +945,20 @@ export default function App() {
             )}
           </div>
 
+          {/* Persistent 1-tap Sticky Cart Bar whenever buyer has reserved books */}
+          {roomActive && isSignedIn && myClaimedDrops.length > 0 && (
+            <StickyCartBar
+              groupName={activeGroup.name}
+              buyerName={buyerName || currentDisplayName}
+              userWhatsapp={userWhatsapp}
+              hostWhatsapp={hostWhatsapp}
+              deliveryDefaults={effectiveDeliveryDefaults}
+              claimedDrops={myClaimedDrops}
+              nowMs={nowMs}
+              onOpenCheckout={() => setCheckoutModalOpen(true)}
+            />
+          )}
+
           <ChatComposer
             disabled={!roomActive}
             isSignedIn={isSignedIn}
@@ -898,6 +989,7 @@ export default function App() {
               displayName={currentDisplayName}
               userWhatsapp={userWhatsapp}
               hostWhatsapp={hostWhatsapp}
+              deliveryDefaults={effectiveDeliveryDefaults}
               savingUserWhatsapp={savingUserWhatsapp}
               savingHostWhatsapp={savingHostWhatsapp}
               availableDrops={availableDrops}
@@ -911,6 +1003,7 @@ export default function App() {
               onSaveUserWhatsapp={saveUserWhatsapp}
               onSaveHostWhatsapp={saveHostWhatsapp}
               onOpenWhatsAppModal={openWhatsAppModal}
+              onOpenCheckout={() => setCheckoutModalOpen(true)}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
               onOpenAddDraft={handleOpenAddDraftModal}
@@ -963,6 +1056,7 @@ export default function App() {
               displayName={currentDisplayName}
               userWhatsapp={userWhatsapp}
               hostWhatsapp={hostWhatsapp}
+              deliveryDefaults={effectiveDeliveryDefaults}
               savingUserWhatsapp={savingUserWhatsapp}
               savingHostWhatsapp={savingHostWhatsapp}
               availableDrops={availableDrops}
@@ -978,6 +1072,10 @@ export default function App() {
               onOpenWhatsAppModal={() => {
                 setMobileDrawerOpen(false);
                 openWhatsAppModal();
+              }}
+              onOpenCheckout={() => {
+                setMobileDrawerOpen(false);
+                setCheckoutModalOpen(true);
               }}
               onSwitchRole={switchViewRole}
               onJumpToDrop={handleJumpToDrop}
@@ -1018,6 +1116,13 @@ export default function App() {
               ? photoCache[editingDraft.photoId]
               : undefined
         }
+        existingVideoUrl={
+          editingDrop?.videoId
+            ? videoCache[editingDrop.videoId]
+            : editingDraft?.videoId
+              ? videoCache[editingDraft.videoId]
+              : undefined
+        }
         defaultCurrency={preferredCurrency}
         onClose={handleCloseDropModal}
         onSubmitDrop={handleSubmitBookModal}
@@ -1025,14 +1130,33 @@ export default function App() {
         onPublishEditedDraft={handlePublishEditedDraft}
       />
 
-      {/* Lightweight Guest Sign-In & WhatsApp Registration Modal */}
+      {/* Lightweight Guest Sign-In & Instant Claim Modal */}
       <SignInModal
         open={signInModalOpen}
         reason={authPromptReason}
+        pendingAction={pendingBuyerAction}
         signingIn={signingIn}
         error={authError}
         onSignIn={handleSignIn}
         onClose={closeSignInModal}
+      />
+
+      {/* Unified Multi-Book Quick Checkout & WhatsApp Modal */}
+      <QuickCheckoutModal
+        open={checkoutModalOpen}
+        groupName={activeGroup.name}
+        buyerName={buyerName || currentDisplayName}
+        userWhatsapp={userWhatsapp}
+        hostWhatsapp={hostWhatsapp}
+        claimedDrops={myClaimedDrops}
+        deliveries={deliveries}
+        deliveryDefaults={effectiveDeliveryDefaults}
+        nowMs={nowMs}
+        savingCartDelivery={savingCartDelivery}
+        releasingDropId={releasingDropId}
+        onSaveCartDelivery={saveCartDeliveryDetails}
+        onReleaseClaim={releaseOwnClaim}
+        onClose={() => setCheckoutModalOpen(false)}
       />
 
       {/* Post-Login WhatsApp Registration Completion Modal */}

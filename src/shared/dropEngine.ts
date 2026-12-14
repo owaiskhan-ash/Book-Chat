@@ -66,6 +66,17 @@ export type CurrencyCode = (typeof SUPPORTED_CURRENCIES)[number];
 export const BOOK_CONDITIONS = ['', 'New', 'Like New', 'Good', 'Fair'] as const;
 export type BookCondition = (typeof BOOK_CONDITIONS)[number];
 
+export const AGE_GROUPS = ['', '0-2 yrs', '3-5 yrs', '6-8 yrs', '9+ yrs'] as const;
+export type AgeGroup = (typeof AGE_GROUPS)[number];
+export type AgeGroupFilter = 'all' | Exclude<AgeGroup, ''>;
+
+export const AGE_GROUP_LABELS: Record<Exclude<AgeGroup, ''>, { short: string; full: string }> = {
+  '0-2 yrs': { short: '0-2 yrs', full: '0-2 yrs (Board Books)' },
+  '3-5 yrs': { short: '3-5 yrs', full: '3-5 yrs (Picture Books)' },
+  '6-8 yrs': { short: '6-8 yrs', full: '6-8 yrs (Early Readers)' },
+  '9+ yrs': { short: '9+ yrs', full: '9+ yrs (Chapter Books)' },
+};
+
 export const HOLD_DURATION_OPTIONS = [0, 10, 15, 30, 60] as const;
 export type HoldMinutes = (typeof HOLD_DURATION_OPTIONS)[number];
 
@@ -79,11 +90,16 @@ export const MAX_SHIPPING_ADDRESS_LENGTH = 300;
 export const MAX_DELIVERY_NOTE_LENGTH = 200;
 export const MAX_IMAGE_URL_LENGTH = 500;
 export const MAX_PHOTO_DATA_URL_LENGTH = 180_000;
+export const MAX_VIDEO_URL_LENGTH = 500;
+export const MAX_VIDEO_DATA_URL_LENGTH = 900_000;
 export const MAX_MESSAGE_LENGTH = 500;
 export const MAX_NAME_LENGTH = 32;
 export const HTTPS_IMAGE_URL_PATTERN = /^https:\/\/.+$/;
+export const HTTPS_VIDEO_URL_PATTERN = /^https:\/\/.+$/;
 export const PHOTO_DATA_URL_PATTERN =
   /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/;
+export const VIDEO_DATA_URL_PATTERN =
+  /^data:video\/(mp4|webm);base64,[A-Za-z0-9+/=]+$/;
 export const CLAIM_CODE_PATTERN = /^AR-[0-9]{4}$/;
 export const VALID_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export const WHATSAPP_NUMBER_PATTERN = /^\+?[0-9]{7,15}$/;
@@ -112,12 +128,15 @@ export interface ProductDropItem {
   kind: 'product';
   title: string;
   author?: string;
+  ageGroup?: AgeGroup;
   condition?: BookCondition;
   price: number;
   currency: CurrencyCode;
   note: string;
   imageUrl?: string;
   photoId?: string;
+  videoUrl?: string;
+  videoId?: string;
   holdMinutes: HoldMinutes;
   claimConfirmed: boolean;
   postedBy: string;
@@ -142,12 +161,15 @@ export interface BookDraftItem {
   id: string;
   title: string;
   author?: string;
+  ageGroup?: AgeGroup;
   condition?: BookCondition;
   price: number;
   currency: CurrencyCode;
   note: string;
   imageUrl?: string;
   photoId?: string;
+  videoUrl?: string;
+  videoId?: string;
   holdMinutes: HoldMinutes;
   postedById: string;
   createdAt: number;
@@ -192,11 +214,127 @@ export function isValidBookCondition(value: unknown): value is BookCondition {
   );
 }
 
+export function isValidAgeGroup(value: unknown): value is AgeGroup {
+  return (
+    typeof value === 'string' &&
+    (AGE_GROUPS as readonly string[]).includes(value)
+  );
+}
+
 export function isValidHoldMinutes(value: unknown): value is HoldMinutes {
   return (
     typeof value === 'number' &&
     (HOLD_DURATION_OPTIONS as readonly number[]).includes(value)
   );
+}
+
+export type ParsedBookVideo =
+  | { kind: 'native'; src: string; externalUrl?: string }
+  | {
+      kind: 'iframe';
+      embedUrl: string;
+      externalUrl: string;
+      provider: 'YouTube' | 'Vimeo' | 'Google Drive' | 'Instagram';
+      aspect: 'landscape' | 'portrait';
+    };
+
+export function parseBookVideoSource(rawSource?: string | null): ParsedBookVideo | null {
+  const source = (rawSource ?? '').trim();
+  if (!source) return null;
+
+  if (VIDEO_DATA_URL_PATTERN.test(source)) {
+    return { kind: 'native', src: source };
+  }
+
+  if (!HTTPS_VIDEO_URL_PATTERN.test(source)) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(source);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+
+  const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+  const path = parsed.pathname;
+
+  // YouTube / YouTube Shorts
+  if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
+    let videoId = '';
+    let isShort = false;
+    if (host === 'youtu.be') {
+      videoId = path.replace(/^\/+/, '').split('/')[0] ?? '';
+    } else if (path.startsWith('/shorts/')) {
+      videoId = path.slice('/shorts/'.length).split('/')[0] ?? '';
+      isShort = true;
+    } else if (path.startsWith('/embed/')) {
+      videoId = path.slice('/embed/'.length).split('/')[0] ?? '';
+    } else if (path === '/watch') {
+      videoId = parsed.searchParams.get('v') ?? '';
+    }
+    if (/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+      return {
+        kind: 'iframe',
+        embedUrl: `https://www.youtube.com/embed/${videoId}?rel=0&playsinline=1`,
+        externalUrl: source,
+        provider: 'YouTube',
+        aspect: isShort ? 'portrait' : 'landscape',
+      };
+    }
+  }
+
+  // Vimeo
+  if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+    const match = path.match(/(?:\/video)?\/(\d{5,15})/);
+    if (match?.[1]) {
+      return {
+        kind: 'iframe',
+        embedUrl: `https://player.vimeo.com/video/${match[1]}`,
+        externalUrl: source,
+        provider: 'Vimeo',
+        aspect: 'landscape',
+      };
+    }
+  }
+
+  // Google Drive shared video link
+  if (host === 'drive.google.com') {
+    const fileMatch = path.match(/\/file\/d\/([a-zA-Z0-9_-]{10,100})/);
+    const driveId = fileMatch?.[1] ?? parsed.searchParams.get('id') ?? '';
+    if (/^[a-zA-Z0-9_-]{10,100}$/.test(driveId)) {
+      return {
+        kind: 'iframe',
+        embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
+        externalUrl: source,
+        provider: 'Google Drive',
+        aspect: 'landscape',
+      };
+    }
+  }
+
+  // Instagram Reel / Post
+  if (host === 'instagram.com') {
+    const igMatch = path.match(/^\/(reel|reels|p)\/([a-zA-Z0-9_-]{5,40})/);
+    if (igMatch?.[2]) {
+      const kindSeg = igMatch[1] === 'p' ? 'p' : 'reel';
+      return {
+        kind: 'iframe',
+        embedUrl: `https://www.instagram.com/${kindSeg}/${igMatch[2]}/embed/`,
+        externalUrl: source,
+        provider: 'Instagram',
+        aspect: 'portrait',
+      };
+    }
+  }
+
+  // Direct HTTPS video URL (MP4 / WebM / MOV / CDN stream)
+  return { kind: 'native', src: source, externalUrl: source };
 }
 
 export function sanitizeDisplayName(raw: string, fallback = 'Guest'): string {
@@ -281,22 +419,26 @@ export function validateDeliveryDetailsInput(input: {
 export function validateDropInput(input: {
   title: string;
   author?: string;
+  ageGroup?: string;
   condition?: string;
   price: string | number;
   currency?: string;
   note?: string;
   imageUrl?: string;
+  videoUrl?: string;
   holdMinutes?: number;
 }):
   | {
       valid: true;
       title: string;
       author: string;
+      ageGroup: AgeGroup;
       condition: BookCondition;
       price: number;
       currency: CurrencyCode;
       note: string;
       imageUrl: string;
+      videoUrl: string;
       holdMinutes: HoldMinutes;
     }
   | { valid: false; error: string } {
@@ -317,6 +459,11 @@ export function validateDropInput(input: {
       valid: false,
       error: `Author must be ${MAX_AUTHOR_LENGTH} characters or fewer.`,
     };
+  }
+
+  const rawAgeGroup = (input.ageGroup ?? '').trim();
+  if (!isValidAgeGroup(rawAgeGroup)) {
+    return { valid: false, error: 'Select a valid age group.' };
   }
 
   const rawCondition = (input.condition ?? '').trim();
@@ -371,15 +518,31 @@ export function validateDropInput(input: {
     };
   }
 
+  const videoUrl = (input.videoUrl ?? '').trim();
+  if (videoUrl.length > MAX_VIDEO_URL_LENGTH) {
+    return {
+      valid: false,
+      error: `Video URL must be ${MAX_VIDEO_URL_LENGTH} characters or fewer.`,
+    };
+  }
+  if (videoUrl.length > 0 && !HTTPS_VIDEO_URL_PATTERN.test(videoUrl)) {
+    return {
+      valid: false,
+      error: 'Video URL must start with https://',
+    };
+  }
+
   return {
     valid: true,
     title,
     author,
+    ageGroup: rawAgeGroup,
     condition: rawCondition,
     price: normalizedPrice,
     currency: rawCurrency,
     note,
     imageUrl,
+    videoUrl,
     holdMinutes: rawHold,
   };
 }
@@ -569,11 +732,14 @@ export function addProductDrop(
     id: string;
     title: string;
     author?: string;
+    ageGroup?: AgeGroup;
     condition?: BookCondition;
     price: string | number;
     note?: string;
     imageUrl?: string;
     photoId?: string;
+    videoUrl?: string;
+    videoId?: string;
     holdMinutes?: HoldMinutes;
     postedBy: string;
     createdAt: number;
@@ -583,11 +749,13 @@ export function addProductDrop(
   const check = validateDropInput({
     title: params.title,
     author: params.author,
+    ageGroup: params.ageGroup,
     condition: params.condition,
     price: params.price,
     currency: params.currency,
     note: params.note,
     imageUrl: params.imageUrl,
+    videoUrl: params.videoUrl,
     holdMinutes: params.holdMinutes,
   });
   if (!check.valid) {
@@ -599,12 +767,15 @@ export function addProductDrop(
     kind: 'product',
     title: check.title,
     author: check.author || undefined,
+    ageGroup: check.ageGroup || undefined,
     condition: check.condition || undefined,
     price: check.price,
     currency: check.currency,
     note: check.note,
     imageUrl: check.imageUrl || undefined,
     photoId: params.photoId || undefined,
+    videoUrl: check.videoUrl || undefined,
+    videoId: params.videoId || undefined,
     holdMinutes: check.holdMinutes,
     claimConfirmed: false,
     postedBy: sanitizeDisplayName(params.postedBy, 'Host'),
@@ -628,12 +799,15 @@ export function editProductDrop(
   updates: {
     title: string;
     author?: string;
+    ageGroup?: AgeGroup;
     condition?: BookCondition;
     price: string | number;
     currency?: CurrencyCode;
     note?: string;
     imageUrl?: string;
     photoId?: string;
+    videoUrl?: string;
+    videoId?: string;
     holdMinutes?: HoldMinutes;
   }
 ): { ok: true; state: RoomState; drop: ProductDropItem } | { ok: false; error: string } {
@@ -647,11 +821,13 @@ export function editProductDrop(
   const check = validateDropInput({
     title: updates.title,
     author: updates.author,
+    ageGroup: updates.ageGroup ?? target.ageGroup,
     condition: updates.condition,
     price: updates.price,
     currency: updates.currency ?? target.currency,
     note: updates.note,
     imageUrl: updates.imageUrl,
+    videoUrl: updates.videoUrl ?? target.videoUrl,
     holdMinutes: updates.holdMinutes ?? target.holdMinutes,
   });
   if (!check.valid) {
@@ -662,12 +838,15 @@ export function editProductDrop(
     ...target,
     title: check.title,
     author: check.author || undefined,
+    ageGroup: check.ageGroup || undefined,
     condition: check.condition || undefined,
     price: check.price,
     currency: check.currency,
     note: check.note,
     imageUrl: check.imageUrl || undefined,
     photoId: updates.photoId !== undefined ? updates.photoId || undefined : target.photoId,
+    videoUrl: check.videoUrl || undefined,
+    videoId: updates.videoId !== undefined ? updates.videoId || undefined : target.videoId,
     holdMinutes: check.holdMinutes,
   };
 
@@ -857,14 +1036,19 @@ export function removeProductDrop(
 }
 
 export function matchesBookSearch(
-  drop: Pick<ProductDropItem, 'title' | 'author' | 'note' | 'condition'>,
+  drop: Pick<ProductDropItem, 'title' | 'author' | 'ageGroup' | 'note' | 'condition'>,
   rawQuery: string
 ): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
+  const ageLabel =
+    drop.ageGroup && drop.ageGroup in AGE_GROUP_LABELS
+      ? AGE_GROUP_LABELS[drop.ageGroup].full
+      : drop.ageGroup ?? '';
   const haystack = [
     drop.title,
     drop.author ?? '',
+    ageLabel,
     drop.condition ?? '',
     drop.note ?? '',
   ]
@@ -876,7 +1060,8 @@ export function matchesBookSearch(
 export function filterFeedItems(
   items: FeedItem[],
   filter: FeedFilter,
-  searchQuery = ''
+  searchQuery = '',
+  ageGroupFilter: AgeGroupFilter = 'all'
 ): FeedItem[] {
   const normalizedQuery = searchQuery.trim();
   const baseItems =
@@ -892,11 +1077,19 @@ export function filterFeedItems(
               item.kind === 'product' && item.status === 'claimed'
           );
 
+  const ageFiltered =
+    ageGroupFilter === 'all'
+      ? baseItems
+      : baseItems.filter(
+          (item): item is ProductDropItem =>
+            item.kind === 'product' && item.ageGroup === ageGroupFilter
+        );
+
   if (!normalizedQuery) {
-    return baseItems;
+    return ageFiltered;
   }
 
-  return baseItems.filter(
+  return ageFiltered.filter(
     (item): item is ProductDropItem =>
       item.kind === 'product' && matchesBookSearch(item, normalizedQuery)
   );
@@ -985,6 +1178,8 @@ export function buildWhatsAppCartMessage(params: {
   groupName: string;
   buyerName: string;
   buyerWhatsapp?: string;
+  shippingAddress?: string;
+  deliveryNote?: string;
   items: readonly ProductDropItem[];
 }): string {
   const safeBuyer = sanitizeDisplayName(params.buyerName, 'Buyer');
@@ -995,10 +1190,11 @@ export function buildWhatsAppCartMessage(params: {
 
   params.items.forEach((item, index) => {
     const authorPart = item.author ? ` by ${item.author}` : '';
+    const agePart = item.ageGroup ? ` (${item.ageGroup})` : '';
     const refPart = item.claimCode ? ` · Ref ${item.claimCode}` : '';
-    const statePart = item.claimConfirmed ? ' (Confirmed)' : '';
+    const statePart = item.claimConfirmed ? ' [Confirmed]' : '';
     lines.push(
-      `${index + 1}. ${item.title}${authorPart} - ${formatPrice(item.price, item.currency)}${refPart}${statePart}`
+      `${index + 1}. ${item.title}${authorPart}${agePart} - ${formatPrice(item.price, item.currency)}${refPart}${statePart}`
     );
   });
 
@@ -1011,6 +1207,12 @@ export function buildWhatsAppCartMessage(params: {
   lines.push(`Buyer: ${safeBuyer}`);
   if (params.buyerWhatsapp && params.buyerWhatsapp.trim()) {
     lines.push(`WhatsApp: ${params.buyerWhatsapp.trim()}`);
+  }
+  if (params.shippingAddress && params.shippingAddress.trim()) {
+    lines.push(`Delivery: ${params.shippingAddress.trim().replace(/\s*\n+\s*/g, ', ')}`);
+  }
+  if (params.deliveryNote && params.deliveryNote.trim()) {
+    lines.push(`Note: ${params.deliveryNote.trim()}`);
   }
 
   return lines.join('\n');

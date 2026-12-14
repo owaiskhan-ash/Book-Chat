@@ -16,6 +16,7 @@ import {
   type ProductDropItem,
   type UserRole,
 } from '../shared/dropEngine';
+import type { SavedDeliveryDefaults } from '../hooks/useLiveDropRoom';
 
 interface RightRailProps {
   activeGroup: DropGroupConfig;
@@ -26,6 +27,7 @@ interface RightRailProps {
   displayName: string;
   userWhatsapp: string;
   hostWhatsapp: string;
+  deliveryDefaults?: SavedDeliveryDefaults;
   savingUserWhatsapp: boolean;
   savingHostWhatsapp: boolean;
   availableDrops: ProductDropItem[];
@@ -43,6 +45,7 @@ interface RightRailProps {
     whatsappNumber: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onOpenWhatsAppModal: () => void;
+  onOpenCheckout?: () => void;
   onSwitchRole: (role: UserRole) => void;
   onJumpToDrop: (dropId: string) => void;
   onOpenAddDraft: () => void;
@@ -63,6 +66,7 @@ export function RightRail({
   displayName,
   userWhatsapp,
   hostWhatsapp,
+  deliveryDefaults,
   savingUserWhatsapp,
   savingHostWhatsapp,
   availableDrops,
@@ -76,6 +80,7 @@ export function RightRail({
   onSaveUserWhatsapp,
   onSaveHostWhatsapp,
   onOpenWhatsAppModal,
+  onOpenCheckout,
   onSwitchRole,
   onJumpToDrop,
   onOpenAddDraft,
@@ -125,7 +130,9 @@ export function RightRail({
       ? buildWhatsAppCartMessage({
           groupName: activeGroup.name,
           buyerName: displayName || 'Buyer',
-          buyerWhatsapp: userWhatsapp,
+          buyerWhatsapp: userWhatsapp || deliveryDefaults?.contactHandle,
+          shippingAddress: deliveryDefaults?.shippingAddress,
+          deliveryNote: deliveryDefaults?.deliveryNote,
           items: myClaimedDrops,
         })
       : '';
@@ -559,6 +566,16 @@ export function RightRail({
                   <span>Send Cart on WhatsApp</span>
                 </a>
 
+                {onOpenCheckout && (
+                  <button
+                    type="button"
+                    onClick={onOpenCheckout}
+                    className="inline-flex min-h-9 w-full items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-950 whitespace-nowrap"
+                  >
+                    Quick Checkout &amp; Delivery
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={handleCopyCartMessage}
@@ -626,9 +643,11 @@ export function RightRail({
                         {formatPrice(draft.price, draft.currency)}
                       </span>
                     </div>
-                    {draft.author && (
+                    {(draft.author || draft.ageGroup) && (
                       <p className="mt-0.5 truncate text-[11px] text-zinc-500">
-                        by {draft.author}
+                        {[draft.author ? `by ${draft.author}` : '', draft.ageGroup ?? '']
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     )}
                     <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2">
@@ -716,8 +735,13 @@ export function RightRail({
                   onClick={() => onJumpToDrop(drop.id)}
                   className="group flex min-h-10 w-full items-baseline justify-between gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-zinc-100/80"
                 >
-                  <span className="truncate text-sm text-zinc-700 group-hover:text-zinc-900">
+                  <span className="min-w-0 truncate text-sm text-zinc-700 group-hover:text-zinc-900">
                     {drop.title}
+                    {drop.ageGroup && (
+                      <span className="ml-1.5 text-[11px] text-zinc-400">
+                        {drop.ageGroup}
+                      </span>
+                    )}
                   </span>
                   <span className="font-mono text-xs tabular-nums text-zinc-500 group-hover:text-zinc-900 shrink-0">
                     {formatPrice(drop.price, drop.currency)}

@@ -92,6 +92,11 @@
           "minLength": 0,
           "maxLength": 80
         },
+        "ageGroup": {
+          "type": "string",
+          "description": "Optional reading age group for children's books.",
+          "enum": ["", "0-2 yrs", "3-5 yrs", "6-8 yrs", "9+ yrs"]
+        },
         "condition": {
           "type": "string",
           "description": "Optional book condition.",
@@ -122,6 +127,20 @@
         "photoId": {
           "type": "string",
           "description": "Optional ID of an uploaded photo in the room's photos subcollection.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional HTTPS video link (YouTube, Instagram Reel, Google Drive, Vimeo, or MP4).",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.+)$"
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Optional ID of an uploaded short book video in the room's videos subcollection.",
           "minLength": 0,
           "maxLength": 128,
           "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
@@ -240,6 +259,40 @@
       },
       "required": ["roomId", "uploadedById", "dataUrl", "createdAt"]
     },
+    "DropVideo": {
+      "title": "DropVideo",
+      "description": "Immutable short book flip-through video uploaded by an admin, stored separately from frequently updated drop documents.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Parent room ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uploadedById": {
+          "type": "string",
+          "description": "UID of the admin who uploaded the video.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed MP4 or WebM video data URI capped at 900KB.",
+          "minLength": 30,
+          "maxLength": 900000,
+          "pattern": "^data:video/(mp4|webm);base64,[A-Za-z0-9+/=]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when video was uploaded."
+        }
+      },
+      "required": ["roomId", "uploadedById", "dataUrl", "createdAt"]
+    },
     "WaitlistEntry": {
       "title": "WaitlistEntry",
       "description": "A buyer waiting in line for a claimed book drop, keyed by {dropId}_{userId}.",
@@ -348,6 +401,11 @@
           "minLength": 0,
           "maxLength": 80
         },
+        "ageGroup": {
+          "type": "string",
+          "description": "Optional reading age group for children's books.",
+          "enum": ["", "0-2 yrs", "3-5 yrs", "6-8 yrs", "9+ yrs"]
+        },
         "condition": {
           "type": "string",
           "description": "Optional book condition.",
@@ -378,6 +436,20 @@
         "photoId": {
           "type": "string",
           "description": "Optional ID of an uploaded photo in the room's photos subcollection.",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Optional HTTPS video link.",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https://.+)$"
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Optional ID of an uploaded short book video in the room's videos subcollection.",
           "minLength": 0,
           "maxLength": 128,
           "pattern": "^(|[a-zA-Z0-9_\\-]+)$"
@@ -550,6 +622,10 @@
     "/rooms/{roomId}/photos/{photoId}": {
       "schema": { "$ref": "#/entities/DropPhoto" },
       "description": "Immutable compressed uploaded book photos stored separately from drop documents."
+    },
+    "/rooms/{roomId}/videos/{videoId}": {
+      "schema": { "$ref": "#/entities/DropVideo" },
+      "description": "Immutable compressed uploaded book flip-through videos stored separately from drop documents."
     },
     "/rooms/{roomId}/waitlist/{entryId}": {
       "schema": { "$ref": "#/entities/WaitlistEntry" },

@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ImagePlus, X } from 'lucide-react';
+import { ExternalLink, ImagePlus, Video, X } from 'lucide-react';
 import {
+  AGE_GROUPS,
+  AGE_GROUP_LABELS,
   BOOK_CONDITIONS,
   HOLD_DURATION_OPTIONS,
   MAX_AUTHOR_LENGTH,
   MAX_IMAGE_URL_LENGTH,
   MAX_NOTE_LENGTH,
   MAX_TITLE_LENGTH,
+  MAX_VIDEO_URL_LENGTH,
+  parseBookVideoSource,
   SUPPORTED_CURRENCIES,
   validateDropInput,
+  type AgeGroup,
   type BookCondition,
   type BookDraftItem,
   type CurrencyCode,
@@ -16,6 +21,7 @@ import {
   type ProductDropItem,
 } from '../shared/dropEngine';
 import { compressImageFile } from '../utils/imageUpload';
+import { processBookVideoFile } from '../utils/videoUpload';
 import type { BookDropPayload } from '../hooks/useLiveDropRoom';
 
 interface DropProductModalProps {
@@ -24,6 +30,7 @@ interface DropProductModalProps {
   editingDraft?: BookDraftItem | null;
   defaultSaveAsDraft?: boolean;
   existingPhotoUrl?: string;
+  existingVideoUrl?: string;
   defaultCurrency: CurrencyCode;
   onClose: () => void;
   onSubmitDrop: (
@@ -61,6 +68,7 @@ export function DropProductModal({
   editingDraft = null,
   defaultSaveAsDraft = false,
   existingPhotoUrl,
+  existingVideoUrl,
   defaultCurrency,
   onClose,
   onSubmitDrop,
@@ -73,22 +81,36 @@ export function DropProductModal({
 
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
+  const [ageGroup, setAgeGroup] = useState<AgeGroup>('');
   const [condition, setCondition] = useState<BookCondition>('');
   const [price, setPrice] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency);
   const [holdMinutes, setHoldMinutes] = useState<HoldMinutes>(15);
   const [note, setNote] = useState('');
+
+  // Book video state (primary media)
+  const [videoUrl, setVideoUrl] = useState('');
+  const [uploadedVideoDataUrl, setUploadedVideoDataUrl] = useState<string | null>(null);
+  const [uploadedVideoSizeKB, setUploadedVideoSizeKB] = useState<number | null>(null);
+  const [uploadedVideoCompressed, setUploadedVideoCompressed] = useState(false);
+  const [removeExistingVideo, setRemoveExistingVideo] = useState(false);
+  const [processingVideo, setProcessingVideo] = useState(false);
+
+  // Optional cover photo state (backward compatible)
   const [imageUrl, setImageUrl] = useState('');
   const [uploadedPhotoDataUrl, setUploadedPhotoDataUrl] = useState<string | null>(null);
   const [uploadedPhotoSizeKB, setUploadedPhotoSizeKB] = useState<number | null>(null);
   const [removeExistingPhoto, setRemoveExistingPhoto] = useState(false);
-  const [showUrlInput, setShowUrlInput] = useState(false);
-  const [compressing, setCompressing] = useState(false);
+  const [showPhotoSection, setShowPhotoSection] = useState(false);
+  const [showPhotoUrlInput, setShowPhotoUrlInput] = useState(false);
+  const [compressingPhoto, setCompressingPhoto] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState<'live' | 'draft' | null>(null);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const editSourceId = editSource?.id ?? null;
 
@@ -98,26 +120,44 @@ export function DropProductModal({
     if (editSource) {
       setTitle(editSource.title);
       setAuthor(editSource.author ?? '');
+      setAgeGroup(editSource.ageGroup ?? '');
       setCondition(editSource.condition ?? '');
       setPrice(String(editSource.price));
       setCurrency(editSource.currency);
       setHoldMinutes(editSource.holdMinutes ?? 15);
       setNote(editSource.note ?? '');
+
+      setVideoUrl(editSource.videoUrl ?? '');
+      setUploadedVideoDataUrl(null);
+      setUploadedVideoSizeKB(null);
+      setUploadedVideoCompressed(false);
+      setRemoveExistingVideo(false);
+
       setImageUrl(editSource.imageUrl ?? '');
-      setShowUrlInput(Boolean(editSource.imageUrl));
+      setShowPhotoSection(Boolean(editSource.photoId || editSource.imageUrl));
+      setShowPhotoUrlInput(Boolean(editSource.imageUrl));
       setUploadedPhotoDataUrl(null);
       setUploadedPhotoSizeKB(null);
       setRemoveExistingPhoto(false);
     } else {
       setTitle('');
       setAuthor('');
+      setAgeGroup('');
       setCondition('');
       setPrice('');
       setCurrency(defaultCurrency);
       setHoldMinutes(15);
       setNote('');
+
+      setVideoUrl('');
+      setUploadedVideoDataUrl(null);
+      setUploadedVideoSizeKB(null);
+      setUploadedVideoCompressed(false);
+      setRemoveExistingVideo(false);
+
       setImageUrl('');
-      setShowUrlInput(false);
+      setShowPhotoSection(false);
+      setShowPhotoUrlInput(false);
       setUploadedPhotoDataUrl(null);
       setUploadedPhotoSizeKB(null);
       setRemoveExistingPhoto(false);
@@ -150,17 +190,58 @@ export function DropProductModal({
 
   if (!open) return null;
 
-  const activePreviewUrl =
+  const activeVideoSource =
+    uploadedVideoDataUrl ||
+    (!removeExistingVideo && existingVideoUrl) ||
+    (videoUrl.trim().startsWith('https://') ? videoUrl.trim() : null);
+  const parsedVideoPreview = parseBookVideoSource(activeVideoSource);
+
+  const activePhotoPreviewUrl =
     uploadedPhotoDataUrl ||
     (!removeExistingPhoto && existingPhotoUrl) ||
     (imageUrl.trim().startsWith('https://') ? imageUrl.trim() : null);
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+  const isMediaBusy = processingVideo || compressingPhoto;
+
+  const handleVideoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    setCompressing(true);
+    setProcessingVideo(true);
+    setError(null);
+    try {
+      const res = await processBookVideoFile(file);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      setUploadedVideoDataUrl(res.dataUrl);
+      setUploadedVideoSizeKB(res.sizeKB);
+      setUploadedVideoCompressed(res.wasCompressed);
+      setVideoUrl('');
+      setRemoveExistingVideo(false);
+    } finally {
+      setProcessingVideo(false);
+    }
+  };
+
+  const handleClearVideo = () => {
+    setUploadedVideoDataUrl(null);
+    setUploadedVideoSizeKB(null);
+    setUploadedVideoCompressed(false);
+    setVideoUrl('');
+    if (editSource?.videoId) {
+      setRemoveExistingVideo(true);
+    }
+  };
+
+  const handlePhotoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setCompressingPhoto(true);
     setError(null);
     try {
       const res = await compressImageFile(file);
@@ -171,10 +252,10 @@ export function DropProductModal({
       setUploadedPhotoDataUrl(res.dataUrl);
       setUploadedPhotoSizeKB(res.sizeKB);
       setImageUrl('');
-      setShowUrlInput(false);
+      setShowPhotoUrlInput(false);
       setRemoveExistingPhoto(false);
     } finally {
-      setCompressing(false);
+      setCompressingPhoto(false);
     }
   };
 
@@ -191,11 +272,13 @@ export function DropProductModal({
     const check = validateDropInput({
       title,
       author,
+      ageGroup,
       condition,
       price,
       currency,
       note,
       imageUrl: uploadedPhotoDataUrl ? '' : imageUrl,
+      videoUrl: uploadedVideoDataUrl ? '' : videoUrl,
       holdMinutes,
     });
     if (!check.valid) {
@@ -206,6 +289,7 @@ export function DropProductModal({
     return {
       title: check.title,
       author: check.author,
+      ageGroup: check.ageGroup,
       condition: check.condition,
       price: String(check.price),
       currency: check.currency,
@@ -213,12 +297,15 @@ export function DropProductModal({
       imageUrl: uploadedPhotoDataUrl ? '' : check.imageUrl,
       photoDataUrl: uploadedPhotoDataUrl,
       removeExistingPhoto,
+      videoUrl: uploadedVideoDataUrl ? '' : check.videoUrl,
+      videoDataUrl: uploadedVideoDataUrl,
+      removeExistingVideo,
       holdMinutes: check.holdMinutes,
     };
   };
 
   const runAction = async (mode: 'live' | 'draft') => {
-    if (submitting || compressing) return;
+    if (submitting || isMediaBusy) return;
     const payload = buildValidatedPayload();
     if (!payload) return;
 
@@ -325,7 +412,7 @@ export function DropProductModal({
                   setTitle(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="e.g. Design As Art"
+                placeholder="e.g. Goodnight Moon"
                 className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
               />
             </div>
@@ -346,14 +433,14 @@ export function DropProductModal({
                   setAuthor(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="e.g. Bruno Munari"
+                placeholder="e.g. Margaret Wise Brown"
                 className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
               />
             </div>
           </div>
 
-          {/* Price, Currency, Condition, Hold Timer */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {/* Currency & Price */}
+          <div className="grid grid-cols-2 gap-4">
             <div>
               <label
                 htmlFor="drop-currency"
@@ -395,6 +482,30 @@ export function DropProductModal({
                 placeholder="24"
                 className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 font-mono text-sm tabular-nums text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
               />
+            </div>
+          </div>
+
+          {/* Age Group, Condition, Hold Timer */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="drop-age-group"
+                className="block text-xs font-medium text-zinc-700"
+              >
+                Age group
+              </label>
+              <select
+                id="drop-age-group"
+                value={ageGroup}
+                onChange={(e) => setAgeGroup(e.target.value as AgeGroup)}
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-2.5 text-sm text-zinc-900 focus:border-zinc-900 focus:outline-none"
+              >
+                {AGE_GROUPS.map((group) => (
+                  <option key={group || 'none'} value={group}>
+                    {group ? AGE_GROUP_LABELS[group].full : 'Not specified'}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -442,6 +553,135 @@ export function DropProductModal({
             </div>
           </div>
 
+          {/* Primary Media: Book Flip-Through Video */}
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-medium text-zinc-700">
+                Book video
+              </span>
+              <span className="text-[11px] text-zinc-400">
+                Upload clip or paste link
+              </span>
+            </div>
+
+            <input
+              ref={videoInputRef}
+              type="file"
+              accept="video/*"
+              onChange={handleVideoFileChange}
+              className="sr-only"
+              id="drop-video-file"
+            />
+
+            {parsedVideoPreview ? (
+              <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-[#F4F3F1]">
+                {parsedVideoPreview.kind === 'native' ? (
+                  <video
+                    src={parsedVideoPreview.src}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="max-h-56 w-full bg-zinc-950 object-contain"
+                  />
+                ) : (
+                  <div className="bg-zinc-950/95">
+                    <iframe
+                      src={parsedVideoPreview.embedUrl}
+                      title={title || 'Book video preview'}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                      referrerPolicy="no-referrer"
+                      className={
+                        parsedVideoPreview.aspect === 'portrait'
+                          ? 'mx-auto aspect-[9/16] max-h-64 w-auto max-w-full border-0'
+                          : 'aspect-video w-full border-0'
+                      }
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200/80 bg-white px-3.5 py-2 text-xs text-zinc-500">
+                  <span>
+                    {uploadedVideoSizeKB
+                      ? `${uploadedVideoCompressed ? 'Optimized clip' : 'Uploaded video'} · ${uploadedVideoSizeKB} KB`
+                      : parsedVideoPreview.kind === 'iframe'
+                        ? `${parsedVideoPreview.provider} video ready`
+                        : 'Video ready'}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {parsedVideoPreview.externalUrl && (
+                      <a
+                        href={parsedVideoPreview.externalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900"
+                      >
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        <span>Open</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      disabled={processingVideo}
+                      onClick={() => videoInputRef.current?.click()}
+                      className="font-medium text-zinc-700 hover:text-zinc-900"
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearVideo}
+                      className="text-zinc-500 hover:text-red-700"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={processingVideo}
+                onClick={() => videoInputRef.current?.click()}
+                className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-[#FBFBFB] px-4 py-3 text-sm text-zinc-700 transition-colors hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-60"
+              >
+                <Video className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+                <span>
+                  {processingVideo
+                    ? 'Optimizing video clip...'
+                    : 'Upload book video from device'}
+                </span>
+              </button>
+            )}
+
+            <div className="mt-2.5">
+              <label htmlFor="drop-video-url" className="sr-only">
+                Book video URL (https://)
+              </label>
+              <input
+                id="drop-video-url"
+                type="url"
+                maxLength={MAX_VIDEO_URL_LENGTH}
+                value={videoUrl}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setVideoUrl(next);
+                  if (next.trim()) {
+                    setUploadedVideoDataUrl(null);
+                    setUploadedVideoSizeKB(null);
+                    setUploadedVideoCompressed(false);
+                    if (editSource?.videoId) {
+                      setRemoveExistingVideo(true);
+                    }
+                  }
+                  if (error) setError(null);
+                }}
+                placeholder="Or paste YouTube, Instagram Reel, Google Drive, or MP4 link"
+                className="min-h-10 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+              />
+            </div>
+          </div>
+
           {/* Notes */}
           <div>
             <label
@@ -456,103 +696,121 @@ export function DropProductModal({
               maxLength={MAX_NOTE_LENGTH}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Edition, paperback or hardcover, pickup or shipping note"
+              placeholder="Board book or hardcover, flaps intact, pickup or shipping note"
               className="mt-1.5 w-full resize-none rounded-lg border border-zinc-300 bg-white px-3.5 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
             />
           </div>
 
-          {/* Direct Photo Upload + Optional HTTPS URL */}
-          <div>
+          {/* Optional Cover Photo (secondary / backward compatible) */}
+          <div className="border-t border-zinc-100 pt-4">
             <div className="flex items-center justify-between gap-2">
-              <span className="block text-xs font-medium text-zinc-700">
-                Book photo (optional)
+              <span className="block text-xs font-medium text-zinc-600">
+                Cover photo (optional)
               </span>
               <button
                 type="button"
-                onClick={() => setShowUrlInput((prev) => !prev)}
+                onClick={() => setShowPhotoSection((prev) => !prev)}
                 className="text-xs text-zinc-500 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900"
               >
-                {showUrlInput ? 'Hide URL field' : 'Or paste image URL'}
+                {showPhotoSection
+                  ? 'Hide photo options'
+                  : activePhotoPreviewUrl
+                    ? 'Edit photo'
+                    : 'Add cover photo'}
               </button>
             </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleFileChange}
-              className="sr-only"
-              id="drop-photo-file"
-            />
-
-            {activePreviewUrl ? (
-              <div className="mt-2 overflow-hidden rounded-xl border border-zinc-200 bg-[#F4F3F1]">
-                <img
-                  src={activePreviewUrl}
-                  alt={title || 'Book preview'}
-                  referrerPolicy="no-referrer"
-                  className="h-44 w-full object-cover"
-                />
-                <div className="flex items-center justify-between gap-3 border-t border-zinc-200/80 bg-white px-3.5 py-2 text-xs text-zinc-500">
-                  <span>
-                    {uploadedPhotoSizeKB
-                      ? `Uploaded photo · ${uploadedPhotoSizeKB} KB`
-                      : 'Photo ready'}
-                  </span>
-                  <div className="flex items-center gap-3">
-                    <button
-                      type="button"
-                      disabled={compressing}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="font-medium text-zinc-700 hover:text-zinc-900"
-                    >
-                      Replace
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearPhoto}
-                      className="text-zinc-500 hover:text-red-700"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={compressing}
-                onClick={() => fileInputRef.current?.click()}
-                className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-[#FBFBFB] px-4 py-3 text-sm text-zinc-600 transition-colors hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-60"
-              >
-                <ImagePlus className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
-                <span>
-                  {compressing ? 'Optimizing photo...' : 'Upload photo from device'}
-                </span>
-              </button>
-            )}
-
-            {showUrlInput && (
+            {showPhotoSection && (
               <div className="mt-2.5">
-                <label htmlFor="drop-image-url" className="sr-only">
-                  Photo URL (https://)
-                </label>
                 <input
-                  id="drop-image-url"
-                  type="url"
-                  maxLength={MAX_IMAGE_URL_LENGTH}
-                  value={imageUrl}
-                  onChange={(e) => {
-                    setImageUrl(e.target.value);
-                    if (e.target.value.trim()) {
-                      setUploadedPhotoDataUrl(null);
-                      setUploadedPhotoSizeKB(null);
-                    }
-                    if (error) setError(null);
-                  }}
-                  placeholder="https://example.com/book-cover.jpg"
-                  className="min-h-10 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoFileChange}
+                  className="sr-only"
+                  id="drop-photo-file"
                 />
+
+                {activePhotoPreviewUrl ? (
+                  <div className="overflow-hidden rounded-xl border border-zinc-200 bg-[#F4F3F1]">
+                    <img
+                      src={activePhotoPreviewUrl}
+                      alt={title || 'Book cover preview'}
+                      referrerPolicy="no-referrer"
+                      className="h-36 w-full object-cover"
+                    />
+                    <div className="flex items-center justify-between gap-3 border-t border-zinc-200/80 bg-white px-3.5 py-2 text-xs text-zinc-500">
+                      <span>
+                        {uploadedPhotoSizeKB
+                          ? `Uploaded photo · ${uploadedPhotoSizeKB} KB`
+                          : 'Cover photo ready'}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={compressingPhoto}
+                          onClick={() => photoInputRef.current?.click()}
+                          className="font-medium text-zinc-700 hover:text-zinc-900"
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleClearPhoto}
+                          className="text-zinc-500 hover:text-red-700"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={compressingPhoto}
+                    onClick={() => photoInputRef.current?.click()}
+                    className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-[#FBFBFB] px-4 py-2.5 text-xs text-zinc-600 transition-colors hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-60"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+                    <span>
+                      {compressingPhoto ? 'Optimizing photo...' : 'Upload cover photo from device'}
+                    </span>
+                  </button>
+                )}
+
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoUrlInput((prev) => !prev)}
+                    className="text-[11px] text-zinc-500 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900"
+                  >
+                    {showPhotoUrlInput ? 'Hide photo URL' : 'Or paste photo URL'}
+                  </button>
+                </div>
+
+                {showPhotoUrlInput && (
+                  <div className="mt-2">
+                    <label htmlFor="drop-image-url" className="sr-only">
+                      Photo URL (https://)
+                    </label>
+                    <input
+                      id="drop-image-url"
+                      type="url"
+                      maxLength={MAX_IMAGE_URL_LENGTH}
+                      value={imageUrl}
+                      onChange={(e) => {
+                        setImageUrl(e.target.value);
+                        if (e.target.value.trim()) {
+                          setUploadedPhotoDataUrl(null);
+                          setUploadedPhotoSizeKB(null);
+                        }
+                        if (error) setError(null);
+                      }}
+                      placeholder="https://example.com/book-cover.jpg"
+                      className="min-h-10 w-full rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-900 focus:outline-none"
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -576,7 +834,7 @@ export function DropProductModal({
             {!isEditingDrop && onSaveDraft && (
               <button
                 type="button"
-                disabled={Boolean(submitting) || compressing}
+                disabled={Boolean(submitting) || isMediaBusy}
                 onClick={() => void runAction('draft')}
                 className={`min-h-10 rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
                   isEditingDraft || defaultSaveAsDraft
@@ -594,7 +852,7 @@ export function DropProductModal({
 
             <button
               type="button"
-              disabled={Boolean(submitting) || compressing}
+              disabled={Boolean(submitting) || isMediaBusy}
               onClick={() => void runAction('live')}
               className={`min-h-10 rounded-lg px-5 py-2 text-sm font-medium transition-colors disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
                 !isEditingDrop && (isEditingDraft || defaultSaveAsDraft)

@@ -793,19 +793,29 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /match \/drafts\/\{draftId\}/);
   assert.match(rulesText, /match \/deliveries\/\{deliveryId\}/);
   assert.match(rulesText, /match \/photos\/\{photoId\}/);
+  assert.match(rulesText, /match \/videos\/\{videoId\}/);
+  assert.match(rulesText, /isValidDropVideo\(incoming\(\), roomId\)/);
+  assert.match(rulesText, /isValidAgeGroup\(data\.ageGroup\)/);
+  assert.match(rulesText, /'videoUrl'/);
+  assert.match(rulesText, /'videoId'/);
   assert.match(rulesText, /match \/waitlist\/\{entryId\}/);
   assert.match(rulesText, /allow delete: if isAdmin\(\) && isValidId\(roomId\) && isValidId\(dropId\);/);
 
-  // Regression guard: single-doc allow get on drops/waitlist/photos must allow resource == null
+  // Regression guard: single-doc allow get on drops/waitlist/photos/videos must allow resource == null
   // so transactional tx.get(myWaitlistRef) during Buy Now never crashes with PERMISSION_DENIED.
   const nullSafeGetMatches = rulesText.match(/\(resource == null \|\| existing\(\)\.roomId == roomId\)/g) ?? [];
   assert.ok(
-    nullSafeGetMatches.length >= 5,
-    `Expected at least 5 null-safe subcollection allow get guards, found ${nullSafeGetMatches.length}`
+    nullSafeGetMatches.length >= 6,
+    `Expected at least 6 null-safe subcollection allow get guards, found ${nullSafeGetMatches.length}`
   );
   assert.match(
     rulesText,
-    /\(resource == null && isAdmin\(\)\)\s*\|\|\s*\(resource != null && existing\(\)\.roomId == roomId/
+    /\(resource == null && \(isAdmin\(\) \|\| deliveryId\.matches\('\^\.\+_' \+ request\.auth\.uid \+ '\$'\)\)\)\s*\|\|\s*\(resource != null && existing\(\)\.roomId == roomId/
+  );
+  // Buyer self-release of unconfirmed hold
+  assert.match(
+    rulesText,
+    /existing\(\)\.claimedById == request\.auth\.uid[\s\S]*incoming\(\)\.status == 'available'/
   );
 });
 

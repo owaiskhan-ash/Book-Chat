@@ -21,6 +21,7 @@ import {
   matchesBookSearch,
   mergeFeedItem,
   mergeLiveFeed,
+  parseBookVideoSource,
   parseGroupFromSearch,
   relistProductDrop,
   removeChatMessage,
@@ -490,14 +491,18 @@ test('validateWhatsAppNumber, getCartTotalsByCurrency, and WhatsApp cart builder
     groupName: '12 PM Group',
     buyerName: 'Clara',
     buyerWhatsapp: '+15550192834',
+    shippingAddress: '42 Elm St\nApt 4B',
+    deliveryNote: 'Bundle with Friday drop',
     items: claimedItems,
   });
   assert.match(msg, /12 PM Group/);
   assert.match(msg, /Design As Art by Bruno Munari/);
   assert.match(msg, /Ref AR-4821/);
-  assert.match(msg, /Ways of Seeing by John Berger.*\(Confirmed\)/);
+  assert.match(msg, /Ways of Seeing by John Berger.*\[Confirmed\]/);
   assert.match(msg, /Total: \$42\.50/);
   assert.match(msg, /WhatsApp: \+15550192834/);
+  assert.match(msg, /Delivery: 42 Elm St, Apt 4B/);
+  assert.match(msg, /Note: Bundle with Friday drop/);
 
   const directUrl = buildWhatsAppCartUrl({
     recipientPhone: '+91 98765 43210',
@@ -508,4 +513,156 @@ test('validateWhatsAppNumber, getCartTotalsByCurrency, and WhatsApp cart builder
   const genericUrl = buildWhatsAppCartUrl({ message: msg });
   assert.ok(genericUrl.startsWith('https://wa.me/?text='));
 });
+
+test('validateDropInput validates ageGroup and HTTPS videoUrl strictly', () => {
+  assert.equal(
+    validateDropInput({ title: 'Goodnight Moon', price: '10', ageGroup: '100+ yrs' }).valid,
+    false
+  );
+  assert.equal(
+    validateDropInput({
+      title: 'Goodnight Moon',
+      price: '10',
+      videoUrl: 'javascript:alert(1)',
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateDropInput({
+      title: 'Goodnight Moon',
+      price: '10',
+      videoUrl: 'http://insecure.example/video.mp4',
+    }).valid,
+    false
+  );
+
+  const ok = validateDropInput({
+    title: 'The Very Hungry Caterpillar',
+    author: 'Eric Carle',
+    ageGroup: '0-2 yrs',
+    condition: 'Like New',
+    price: '350',
+    currency: 'INR',
+    videoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+  });
+  assert.equal(ok.valid, true);
+  if (ok.valid) {
+    assert.equal(ok.ageGroup, '0-2 yrs');
+    assert.equal(ok.videoUrl, 'https://youtu.be/dQw4w9WgXcQ');
+  }
+});
+
+test('parseBookVideoSource parses uploaded clips, YouTube, Shorts, Vimeo, Google Drive, Instagram, and direct MP4s', () => {
+  assert.equal(parseBookVideoSource(''), null);
+  assert.equal(parseBookVideoSource('http://example.com/a.mp4'), null);
+  assert.equal(parseBookVideoSource('javascript:alert(1)'), null);
+
+  const uploaded = parseBookVideoSource('data:video/webm;base64,AAAA');
+  assert.deepEqual(uploaded, { kind: 'native', src: 'data:video/webm;base64,AAAA' });
+
+  const mp4 = parseBookVideoSource('https://cdn.example.com/books/flip.mp4');
+  assert.equal(mp4?.kind, 'native');
+
+  const ytWatch = parseBookVideoSource('https://www.youtube.com/watch?v=abcDEF12345');
+  assert.equal(ytWatch?.kind, 'iframe');
+  if (ytWatch?.kind === 'iframe') {
+    assert.equal(ytWatch.provider, 'YouTube');
+    assert.equal(ytWatch.aspect, 'landscape');
+    assert.match(ytWatch.embedUrl, /youtube\.com\/embed\/abcDEF12345/);
+  }
+
+  const ytShort = parseBookVideoSource('https://youtube.com/shorts/abcDEF12345');
+  assert.equal(ytShort?.kind, 'iframe');
+  if (ytShort?.kind === 'iframe') {
+    assert.equal(ytShort.aspect, 'portrait');
+  }
+
+  const vimeo = parseBookVideoSource('https://vimeo.com/123456789');
+  assert.equal(vimeo?.kind, 'iframe');
+  if (vimeo?.kind === 'iframe') {
+    assert.equal(vimeo.provider, 'Vimeo');
+    assert.equal(vimeo.embedUrl, 'https://player.vimeo.com/video/123456789');
+  }
+
+  const drive = parseBookVideoSource(
+    'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view?usp=sharing'
+  );
+  assert.equal(drive?.kind, 'iframe');
+  if (drive?.kind === 'iframe') {
+    assert.equal(drive.provider, 'Google Drive');
+    assert.equal(
+      drive.embedUrl,
+      'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/preview'
+    );
+  }
+
+  const igReel = parseBookVideoSource('https://www.instagram.com/reel/Cx12345AbCd/');
+  assert.equal(igReel?.kind, 'iframe');
+  if (igReel?.kind === 'iframe') {
+    assert.equal(igReel.provider, 'Instagram');
+    assert.equal(igReel.aspect, 'portrait');
+    assert.equal(igReel.embedUrl, 'https://www.instagram.com/reel/Cx12345AbCd/embed/');
+  }
+});
+
+test('filterFeedItems and matchesBookSearch filter accurately by ageGroupFilter', () => {
+  const feed = mergeLiveFeed(
+    [
+      {
+        id: 'b1',
+        kind: 'product',
+        title: 'Dear Zoo',
+        author: 'Rod Campbell',
+        ageGroup: '0-2 yrs',
+        price: 250,
+        currency: 'INR',
+        note: 'Lift-the-flap board book',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 100,
+        status: 'available',
+      },
+      {
+        id: 'b2',
+        kind: 'product',
+        title: 'The Gruffalo',
+        author: 'Julia Donaldson',
+        ageGroup: '3-5 yrs',
+        price: 320,
+        currency: 'INR',
+        note: 'Picture book paperback',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 200,
+        status: 'available',
+      },
+    ],
+    [
+      {
+        id: 'c1',
+        kind: 'chat',
+        authorName: 'Host',
+        authorRole: 'admin',
+        authorId: 'u-admin',
+        text: 'Welcome!',
+        createdAt: 50,
+      },
+    ]
+  );
+
+  assert.equal(filterFeedItems(feed, 'all', '', 'all').length, 3);
+  const babyBooks = filterFeedItems(feed, 'all', '', '0-2 yrs');
+  assert.equal(babyBooks.length, 1);
+  assert.equal(babyBooks[0].id, 'b1');
+
+  const preschoolBooks = filterFeedItems(feed, 'available', 'gruffalo', '3-5 yrs');
+  assert.equal(preschoolBooks.length, 1);
+  assert.equal(preschoolBooks[0].id, 'b2');
+
+  assert.equal(filterFeedItems(feed, 'available', 'gruffalo', '0-2 yrs').length, 0);
+  assert.equal(matchesBookSearch(feed[1] as never, 'board'), true);
+});
+
 

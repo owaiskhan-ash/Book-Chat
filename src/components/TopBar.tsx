@@ -1,4 +1,4 @@
-import { Volume2, VolumeX } from 'lucide-react';
+import { ShoppingBag, Volume2, VolumeX } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import type { FeedFilter, UserRole } from '../shared/dropEngine';
 import type { ScheduledDropCountdown } from '../shared/dropSchedule';
@@ -8,6 +8,7 @@ interface TopBarProps {
   onFilterChange: (filter: FeedFilter) => void;
   availableCount: number;
   claimedCount: number;
+  cartCount?: number;
   isSignedIn: boolean;
   isRoomAdmin: boolean;
   activeRole: UserRole;
@@ -17,6 +18,7 @@ interface TopBarProps {
   onToggleSound: () => void;
   onGoHome: () => void;
   onOpenDropModal: () => void;
+  onOpenCheckout?: () => void;
   onReturnToAdmin: () => void;
   onFocusName: () => void;
   onOpenSignIn: () => void;
@@ -27,6 +29,7 @@ export function TopBar({
   onFilterChange,
   availableCount,
   claimedCount,
+  cartCount = 0,
   isSignedIn,
   isRoomAdmin,
   activeRole,
@@ -36,6 +39,7 @@ export function TopBar({
   onToggleSound,
   onGoHome,
   onOpenDropModal,
+  onOpenCheckout,
   onReturnToAdmin,
   onFocusName,
   onOpenSignIn,
@@ -51,6 +55,9 @@ export function TopBar({
     { id: 'claimed', label: 'Claimed', mobileLabel: 'Claimed', count: claimedCount },
   ];
 
+  const showBuyerCartAction =
+    isSignedIn && activeRole === 'buyer' && !isRoomAdmin && cartCount > 0 && Boolean(onOpenCheckout);
+
   const handlePrimaryAction = () => {
     if (!isSignedIn) {
       onOpenSignIn();
@@ -64,6 +71,10 @@ export function TopBar({
       onReturnToAdmin();
       return;
     }
+    if (cartCount > 0 && onOpenCheckout) {
+      onOpenCheckout();
+      return;
+    }
     onFocusName();
   };
 
@@ -73,9 +84,11 @@ export function TopBar({
       ? 'Drop Book'
       : isRoomAdmin
         ? 'Back to Admin'
-        : buyerName.trim()
-          ? buyerName.trim()
-          : 'Set Name';
+        : cartCount > 0
+          ? `Cart (${cartCount})`
+          : buyerName.trim()
+            ? 'Account'
+            : 'Set Name';
 
   const mobilePrimaryLabel = !isSignedIn
     ? 'Sign In'
@@ -83,9 +96,12 @@ export function TopBar({
       ? 'Drop'
       : isRoomAdmin
         ? 'Admin'
-        : buyerName.trim()
-          ? buyerName.trim()
-          : 'Name';
+        : cartCount > 0
+          ? `Cart (${cartCount})`
+          : 'Account';
+
+  const isQuietAccountButton =
+    isSignedIn && activeRole === 'buyer' && !isRoomAdmin && cartCount === 0;
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200/80 bg-[#FBFBFB]/92 backdrop-blur-sm">
@@ -180,8 +196,17 @@ export function TopBar({
           <button
             type="button"
             onClick={handlePrimaryAction}
-            className="min-h-8 md:min-h-10 rounded-lg bg-zinc-900 px-3 sm:px-4 py-1 md:py-2 text-xs sm:text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap shrink-0 max-w-[104px] sm:max-w-[150px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            className={`inline-flex min-h-8 md:min-h-10 items-center gap-1.5 rounded-lg px-3 sm:px-4 py-1 md:py-2 text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 max-w-[118px] sm:max-w-[160px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
+              showBuyerCartAction
+                ? 'bg-[#15803D] text-white hover:bg-emerald-800'
+                : isQuietAccountButton
+                  ? 'border border-zinc-300 bg-white text-zinc-800 hover:border-zinc-400 hover:text-zinc-900'
+                  : 'bg-zinc-900 text-white hover:bg-zinc-800'
+            }`}
           >
+            {showBuyerCartAction && (
+              <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
             <span className="sm:hidden">{mobilePrimaryLabel}</span>
             <span className="hidden sm:inline">{primaryLabel}</span>
           </button>

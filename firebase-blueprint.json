@@ -592,6 +592,50 @@
         }
       },
       "required": ["userId", "displayName", "whatsappNumber", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Strictly private 1-on-1 message between a customer and a verified admin, stored under the customer's user namespace.",
+      "type": "object",
+      "properties": {
+        "customerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the customer who owns this private thread.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the message sender (customer or admin).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Display name of the message sender.",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "senderRole": {
+          "type": "string",
+          "description": "Role of the message sender.",
+          "enum": ["admin", "buyer"]
+        },
+        "text": {
+          "type": "string",
+          "description": "Private message body.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private message was sent."
+        }
+      },
+      "required": ["customerId", "senderId", "senderName", "senderRole", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -602,6 +646,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Strictly private registered user profiles storing WhatsApp numbers (list denied; get restricted to self or admin)."
+    },
+    "/users/{userId}/directMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Strictly private 1-on-1 direct messages between a customer and verified admins (readable and writable only by that customer or an admin)."
     },
     "/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/DropRoom" },

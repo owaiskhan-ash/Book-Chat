@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Pin, Search, X } from 'lucide-react';
+import { ArrowLeft, Check, Pin, Search, X } from 'lucide-react';
 import {
   AGE_GROUPS,
   AGE_GROUP_LABELS,
   filterFeedItems,
+  findContextualDropForMessage,
+  formatPrice,
   getDropGroupById,
   getDropWaitlist,
   getProductCounts,
@@ -17,6 +19,11 @@ import {
 } from './shared/dropEngine';
 import { getNextScheduledDrop } from './shared/dropSchedule';
 import { useLiveDropRoom, type BookDropPayload } from './hooks/useLiveDropRoom';
+import {
+  useAdminCustomerInspector,
+  useBuyerDirectMessages,
+  type SelectedCustomer,
+} from './hooks/useCustomerMessaging';
 import { TopBar } from './components/TopBar';
 import { GroupsHome } from './components/GroupsHome';
 import { ProductDropCard } from './components/ProductDropCard';
@@ -27,6 +34,8 @@ import { SignInModal } from './components/SignInModal';
 import { WhatsAppRegistrationModal } from './components/WhatsAppRegistrationModal';
 import { StickyCartBar } from './components/StickyCartBar';
 import { QuickCheckoutModal } from './components/QuickCheckoutModal';
+import { CustomerProfileModal } from './components/CustomerProfileModal';
+import { BuyerMessagesModal } from './components/BuyerMessagesModal';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
@@ -79,6 +88,7 @@ export default function App() {
     hasHydrated,
     feedback,
     claimingDropId,
+    assigningDropId,
     releasingDropId,
     removingDropId,
     waitlistBusyDropId,
@@ -106,6 +116,7 @@ export default function App() {
     saveDeliveryDetails,
     saveCartDeliveryDetails,
     claimProduct,
+    assignDropToUser,
     releaseOwnClaim,
     confirmSale,
     joinWaitlist,
@@ -131,8 +142,30 @@ export default function App() {
   const [defaultSaveAsDraft, setDefaultSaveAsDraft] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+  const [assigningMsgId, setAssigningMsgId] = useState<string | null>(null);
+  const [assignSelectedDropId, setAssignSelectedDropId] = useState<string>('');
+  const [selectedCustomer, setSelectedCustomer] = useState<SelectedCustomer | null>(null);
+  const [buyerMessagesOpen, setBuyerMessagesOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [arrivingIds, setArrivingIds] = useState<Set<string>>(() => new Set());
+
+  const buyerDirectMessages = useBuyerDirectMessages({
+    user,
+    displayName: buyerName || currentDisplayName,
+    enabled: isSignedIn && activeRole === 'buyer',
+  });
+
+  const adminCustomerInspector = useAdminCustomerInspector({
+    selectedCustomer,
+    isRoomAdmin,
+    adminUser: user,
+    adminDisplayName: currentDisplayName,
+  });
+
+  const roomChatMessages = useMemo(
+    () => items.filter((item): item is Extract<typeof item, { kind: 'chat' }> => item.kind === 'chat'),
+    [items]
+  );
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const desktopNameRef = useRef<HTMLInputElement | null>(null);
@@ -432,6 +465,7 @@ export default function App() {
         availableCount={counts.available}
         claimedCount={counts.claimed}
         cartCount={myClaimedDrops.length}
+        unreadDmCount={buyerDirectMessages.unreadCount}
         isSignedIn={isSignedIn}
         isRoomAdmin={isRoomAdmin}
         activeRole={activeRole}
@@ -442,6 +476,7 @@ export default function App() {
         onGoHome={handleGoHome}
         onOpenDropModal={handleOpenCreateModal}
         onOpenCheckout={() => setCheckoutModalOpen(true)}
+        onOpenMessages={() => setBuyerMessagesOpen(true)}
         onReturnToAdmin={() => switchViewRole('admin')}
         onFocusName={handleFocusName}
         onOpenSignIn={() => openSignInModal()}
@@ -675,14 +710,20 @@ export default function App() {
             </div>
           )}
 
-          {/* Feed Stream */}
-          <div data-testid="live-feed" className="flex-1 py-6 sm:py-8">
-            {!hasHydrated ? (
-              <div className="flex min-h-[42vh] items-center justify-center py-16">
-                <p className="text-sm text-zinc-400">
-                  Opening {activeGroup.name}...
-                </p>
-              </div>
+          {/* Darker Recessed Chat Viewport (visually distinct from page background) */}
+          <section
+            aria-label="Live drop chat"
+            data-testid="chat-viewport"
+            className="mt-4 mb-4 sm:mb-6 flex flex-1 flex-col rounded-2xl border border-zinc-300/75 bg-[#EAE7E1] shadow-[inset_0_1px_2px_rgba(24,24,27,0.04)]"
+          >
+            {/* Feed Stream */}
+            <div data-testid="live-feed" className="flex-1 px-3 py-5 sm:px-5 sm:py-6">
+              {!hasHydrated ? (
+                <div className="flex min-h-[42vh] items-center justify-center py-16">
+                  <p className="text-sm text-zinc-600">
+                    Opening {activeGroup.name}...
+                  </p>
+                </div>
             ) : !roomActive ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
                 <p className="text-xs text-zinc-500">
@@ -829,6 +870,7 @@ export default function App() {
                         onRequireSignIn={(reason, pending) =>
                           openSignInModal(reason, pending)
                         }
+                        onSelectCustomer={(customer) => setSelectedCustomer(customer)}
                       />
                     );
                   }
@@ -839,17 +881,17 @@ export default function App() {
                       <div
                         key={item.id}
                         data-anim={isNoticeArriving ? 'arriving' : 'idle'}
-                        className={`flex items-center gap-3 px-2 py-1 text-xs text-zinc-500 ${
+                        className={`flex items-center gap-3 px-2 py-1 text-xs text-zinc-600 ${
                           isNoticeArriving ? 'animate-aire-chat-arrive' : ''
                         }`}
                       >
                         <span
-                          className="h-px flex-1 bg-zinc-200/80"
+                          className="h-px flex-1 bg-zinc-300/90"
                           aria-hidden="true"
                         />
                         <span className="text-center">{item.text}</span>
                         <span
-                          className="h-px flex-1 bg-zinc-200/80"
+                          className="h-px flex-1 bg-zinc-300/90"
                           aria-hidden="true"
                         />
                       </div>
@@ -857,47 +899,91 @@ export default function App() {
                   }
 
                   const isMine = isSignedIn && item.authorId === clientId;
+                  const isAdminMsg = item.authorRole === 'admin';
                   const canDeleteMsg =
                     isSignedIn &&
                     ((activeRole === 'admin' && isRoomAdmin) || isMine);
                   const isConfirmingMsgDelete = confirmDeleteMsgId === item.id;
                   const isDeletingMsg = deletingMessageId === item.id;
                   const isMsgArriving = arrivingIds.has(item.id);
+                  const contextualDrop =
+                    isSignedIn && isRoomAdmin && activeRole === 'admin'
+                      ? findContextualDropForMessage(items, item.id)
+                      : null;
+                  const canAdminAssign =
+                    isSignedIn &&
+                    isRoomAdmin &&
+                    activeRole === 'admin' &&
+                    availableDrops.length > 0 &&
+                    Boolean(item.authorId);
+                  const isAssignPickerOpen = assigningMsgId === item.id && canAdminAssign;
+                  const selectedAssignDrop =
+                    availableDrops.find((d) => d.id === assignSelectedDropId) ??
+                    contextualDrop ??
+                    availableDrops[availableDrops.length - 1] ??
+                    null;
+
+                  const bubbleSurfaceClass = isAdminMsg
+                    ? `border-amber-300/85 bg-gradient-to-br from-[#FFFDF8] via-[#FFF9EA] to-[#FDF1D6] shadow-[0_3px_12px_-3px_rgba(180,83,9,0.16),inset_0_1px_0_rgba(255,255,255,0.95)] hover:shadow-[0_6px_18px_-4px_rgba(180,83,9,0.22),inset_0_1px_0_rgba(255,255,255,0.95)] ${
+                        isMine
+                          ? 'border-r-[3px] border-r-amber-500/90'
+                          : 'border-l-[3px] border-l-amber-500/90'
+                      }`
+                    : isMine
+                      ? 'border-emerald-300/80 border-r-[3px] border-r-emerald-600/80 bg-gradient-to-br from-[#FAFFFC] via-[#F2FBF5] to-[#E8F6ED] shadow-[0_3px_12px_-3px_rgba(21,128,61,0.13),inset_0_1px_0_rgba(255,255,255,0.95)] hover:shadow-[0_6px_18px_-4px_rgba(21,128,61,0.18),inset_0_1px_0_rgba(255,255,255,0.95)]'
+                      : 'border-zinc-200/95 border-l-[3px] border-l-zinc-400/75 bg-gradient-to-br from-white via-white to-[#FAF8F4] shadow-[0_3px_12px_-3px_rgba(24,24,27,0.10),inset_0_1px_0_rgba(255,255,255,1)] hover:shadow-[0_6px_18px_-4px_rgba(24,24,27,0.14),inset_0_1px_0_rgba(255,255,255,1)]';
 
                   return (
                     <div
                       key={item.id}
                       data-testid="chat-message"
-                      data-anim={isMsgArriving ? 'arriving' : 'idle'}
-                      className={`group max-w-xl px-1.5 py-1 -mx-1.5 ${
-                        isMsgArriving ? 'animate-aire-chat-arrive' : ''
-                      }`}
+                      data-role={item.authorRole}
+                      className={`group flex max-w-xl flex-col ${isMine ? 'items-end' : 'items-start'}`}
                     >
-                      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-zinc-500">
-                        <div className="flex items-baseline gap-2">
-                          <span className="font-medium text-zinc-900">
+                      {/* Unboxed author metadata sits cleanly above the message text bubble */}
+                      <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 px-1 text-[11px] text-zinc-600">
+                        {isSignedIn && isRoomAdmin && activeRole === 'admin' && item.authorId ? (
+                          <button
+                            type="button"
+                            data-testid="clickable-customer-name"
+                            onClick={() =>
+                              setSelectedCustomer({
+                                userId: item.authorId,
+                                displayName: item.authorName,
+                                initialTab: 'history',
+                              })
+                            }
+                            title={`View ${item.authorName}'s purchase history & send private message`}
+                            className="font-semibold text-zinc-900 underline decoration-zinc-400/70 decoration-dotted underline-offset-4 transition-colors hover:text-zinc-950 hover:decoration-zinc-900 hover:decoration-solid"
+                          >
+                            {item.authorName}
+                          </button>
+                        ) : (
+                          <span className="font-semibold text-zinc-900">
                             {item.authorName}
                           </span>
-                          {item.authorRole === 'admin' && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>Admin</span>
-                            </>
-                          )}
-                          {isMine && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>You</span>
-                            </>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">
-                            {formatTime(item.createdAt)}
-                          </span>
-                        </div>
+                        )}
+                        {isAdminMsg && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-amber-800">Admin</span>
+                          </>
+                        )}
+                        {isMine && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className={isAdminMsg ? 'font-medium text-amber-700' : 'font-medium text-[#15803D]'}>
+                              You
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums text-zinc-500">
+                          {formatTime(item.createdAt)}
+                        </span>
 
                         {canDeleteMsg && (
-                          <div className="flex items-center gap-3">
+                          <span className="inline-flex items-center gap-2.5 pl-1">
                             {isConfirmingMsgDelete ? (
                               <>
                                 <button
@@ -908,7 +994,7 @@ export default function App() {
                                     void deleteMessage(item.id);
                                   }}
                                   aria-label={`Confirm delete message from ${item.authorName}`}
-                                  className="text-xs font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60"
+                                  className="text-[11px] font-medium text-red-700 underline decoration-red-300 underline-offset-4 hover:text-red-800 disabled:opacity-60"
                                 >
                                   {isDeletingMsg ? 'Removing...' : 'Remove'}
                                 </button>
@@ -916,7 +1002,7 @@ export default function App() {
                                   type="button"
                                   disabled={isDeletingMsg}
                                   onClick={() => setConfirmDeleteMsgId(null)}
-                                  className="text-xs text-zinc-500 hover:text-zinc-900"
+                                  className="text-[11px] text-zinc-500 hover:text-zinc-900"
                                 >
                                   Cancel
                                 </button>
@@ -926,17 +1012,127 @@ export default function App() {
                                 type="button"
                                 onClick={() => setConfirmDeleteMsgId(item.id)}
                                 aria-label={`Delete message from ${item.authorName}`}
-                                className="text-xs text-zinc-400 transition-opacity hover:text-red-700 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                                className="text-[11px] text-zinc-500 transition-opacity hover:text-red-700 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                               >
                                 Delete
                               </button>
                             )}
-                          </div>
+                          </span>
                         )}
                       </div>
-                      <p className="mt-1 text-[15px] leading-relaxed text-zinc-700 break-words">
-                        {item.text}
-                      </p>
+
+                      {/* Luminous highlight wraps ONLY the message text + tiny admin assign tick beside it */}
+                      <div
+                        className={`flex max-w-full items-center gap-1.5 ${
+                          isMine ? 'flex-row-reverse' : 'flex-row'
+                        }`}
+                      >
+                        <p
+                          data-testid="chat-message-bubble"
+                          data-anim={isMsgArriving ? 'arriving' : 'idle'}
+                          className={`w-fit max-w-[85vw] sm:max-w-[440px] rounded-2xl border px-3.5 py-2 text-[15px] leading-relaxed text-zinc-800 break-words transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-px ${
+                            isMine ? 'rounded-tr-sm' : 'rounded-tl-sm'
+                          } ${bubbleSurfaceClass} ${
+                            isMsgArriving ? 'animate-aire-chat-arrive' : ''
+                          }`}
+                        >
+                          {item.text}
+                        </p>
+
+                        {canAdminAssign && (
+                          <button
+                            type="button"
+                            data-testid="admin-assign-tick"
+                            onClick={() => {
+                              if (isAssignPickerOpen) {
+                                setAssigningMsgId(null);
+                                return;
+                              }
+                              const defaultDrop =
+                                contextualDrop ??
+                                availableDrops[availableDrops.length - 1];
+                              setAssignSelectedDropId(defaultDrop?.id ?? '');
+                              setAssigningMsgId(item.id);
+                            }}
+                            title={
+                              contextualDrop
+                                ? `Assign "${contextualDrop.title}" to ${item.authorName}`
+                                : `Assign a book to ${item.authorName}`
+                            }
+                            aria-label={`Assign book to ${item.authorName}`}
+                            aria-expanded={isAssignPickerOpen}
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                              isAssignPickerOpen
+                                ? 'border-[#15803D] bg-[#15803D] text-white'
+                                : 'border-emerald-300/90 bg-white/90 text-[#15803D] hover:border-[#15803D] hover:bg-[#15803D] hover:text-white'
+                            }`}
+                          >
+                            <Check className="h-3 w-3 stroke-[2.5]" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Compact inline admin book-assignment confirm bar */}
+                      {isAssignPickerOpen && selectedAssignDrop && (
+                        <div
+                          data-testid="admin-assign-popover"
+                          className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-200/90 bg-white px-2.5 py-1.5 text-xs shadow-sm"
+                        >
+                          {availableDrops.length === 1 ? (
+                            <span className="text-zinc-700">
+                              Assign <span className="font-medium text-zinc-900">{selectedAssignDrop.title}</span> to{' '}
+                              <span className="font-medium text-zinc-900">{item.authorName}</span>?
+                            </span>
+                          ) : (
+                            <label className="flex items-center gap-1.5 text-zinc-600">
+                              <span className="whitespace-nowrap">Assign to {item.authorName}:</span>
+                              <select
+                                value={selectedAssignDrop.id}
+                                onChange={(e) => setAssignSelectedDropId(e.target.value)}
+                                className="max-w-[180px] rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-xs font-medium text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                              >
+                                {availableDrops.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {d.title} ({formatPrice(d.price, d.currency)})
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={assigningDropId === selectedAssignDrop.id}
+                              onClick={async () => {
+                                const ok = await assignDropToUser({
+                                  drop: selectedAssignDrop,
+                                  targetUserId: item.authorId,
+                                  targetUserName: item.authorName,
+                                });
+                                if (ok) {
+                                  setAssigningMsgId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#15803D] px-2 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+                            >
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                {assigningDropId === selectedAssignDrop.id
+                                  ? 'Assigning...'
+                                  : 'Assign'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAssigningMsgId(null)}
+                              className="px-1 py-0.5 text-[11px] text-zinc-500 hover:text-zinc-900"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -972,6 +1168,7 @@ export default function App() {
             }
             onSendMessage={sendChat}
           />
+          </section>
         </main>
 
         {/* Quiet Desktop Architectural Right Rail */}
@@ -1166,6 +1363,36 @@ export default function App() {
         saving={savingUserWhatsapp}
         onSave={saveUserWhatsapp}
         onSkip={closeWhatsAppModal}
+      />
+
+      {/* Admin Customer Purchase History & Private Chat Drawer */}
+      <CustomerProfileModal
+        customer={selectedCustomer}
+        historyLoading={adminCustomerInspector.historyLoading}
+        historyError={adminCustomerInspector.historyError}
+        summary={adminCustomerInspector.summary}
+        customerWhatsapp={adminCustomerInspector.customerWhatsapp}
+        latestDelivery={adminCustomerInspector.latestDelivery}
+        roomChatMessages={roomChatMessages}
+        directMessages={adminCustomerInspector.directMessages}
+        messagesLoading={adminCustomerInspector.messagesLoading}
+        sendingMessage={adminCustomerInspector.sendingMessage}
+        deletingMessageId={adminCustomerInspector.deletingMessageId}
+        nowMs={nowMs}
+        onSendPrivateMessage={adminCustomerInspector.sendPrivateMessage}
+        onDeletePrivateMessage={adminCustomerInspector.deletePrivateMessage}
+        onClose={() => setSelectedCustomer(null)}
+      />
+
+      {/* Buyer Private Messages Inbox with Host */}
+      <BuyerMessagesModal
+        open={buyerMessagesOpen}
+        messages={buyerDirectMessages.messages}
+        loading={buyerDirectMessages.loading}
+        sending={buyerDirectMessages.sending}
+        onMarkAsRead={buyerDirectMessages.markAsRead}
+        onSendMessage={buyerDirectMessages.sendMessage}
+        onClose={() => setBuyerMessagesOpen(false)}
       />
     </div>
   );

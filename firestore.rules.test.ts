@@ -817,5 +817,12 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
     rulesText,
     /existing\(\)\.claimedById == request\.auth\.uid[\s\S]*incoming\(\)\.status == 'available'/
   );
+  // Private customer direct messages subcollection (strictly self or admin)
+  assert.match(rulesText, /isValidDirectMessage\(incoming\(\), userId\)/);
+  assert.match(rulesText, /match \/directMessages\/\{messageId\}/);
+  assert.match(
+    rulesText,
+    /allow list: if isVerifiedUser\(\)\s*&& isValidId\(userId\)\s*&& \(request\.auth\.uid == userId \|\| isAdmin\(\)\)\s*&& existing\(\)\.customerId == userId;/
+  );
 });
 

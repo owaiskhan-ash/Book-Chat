@@ -234,6 +234,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
 
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [claimingDropId, setClaimingDropId] = useState<string | null>(null);
+  const [assigningDropId, setAssigningDropId] = useState<string | null>(null);
   const [releasingDropId, setReleasingDropId] = useState<string | null>(null);
   const [removingDropId, setRemovingDropId] = useState<string | null>(null);
   const [waitlistBusyDropId, setWaitlistBusyDropId] = useState<string | null>(null);
@@ -2413,6 +2414,97 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     [activeGroupId, isRoomAdmin, showFeedback, user, waitlist]
   );
 
+  const assignDropToUser = useCallback(
+    async (params: {
+      drop: ProductDropItem;
+      targetUserId: string;
+      targetUserName: string;
+    }): Promise<boolean> => {
+      if (!activeGroupId || !user || !isRoomAdmin) return false;
+      const targetUserId = params.targetUserId.trim();
+      if (!targetUserId) {
+        showFeedback('Cannot assign book to this user.', 'error');
+        return false;
+      }
+      const safeName = sanitizeDisplayName(params.targetUserName, 'Buyer');
+      const dropPath = `rooms/${activeGroupId}/drops/${params.drop.id}`;
+      const dropRef = doc(db, 'rooms', activeGroupId, 'drops', params.drop.id);
+      const targetWaitlistRef = doc(
+        db,
+        'rooms',
+        activeGroupId,
+        'waitlist',
+        `${params.drop.id}_${targetUserId}`
+      );
+      const claimCode = generateClaimCode();
+
+      setAssigningDropId(params.drop.id);
+      try {
+        await runTransaction(db, async (tx) => {
+          const [dropSnap, waitlistSnap] = await Promise.all([
+            tx.get(dropRef),
+            tx.get(targetWaitlistRef),
+          ]);
+          if (!dropSnap.exists()) {
+            throw new Error('DROP_NOT_FOUND');
+          }
+          const data = dropSnap.data();
+          if (data.claimConfirmed === true) {
+            throw new Error('ALREADY_CONFIRMED');
+          }
+          if (data.status !== 'available') {
+            throw new Error(`ALREADY_CLAIMED:${String(data.claimedBy || 'another buyer')}`);
+          }
+
+          tx.update(dropRef, {
+            status: 'claimed',
+            claimedBy: safeName,
+            claimedById: targetUserId,
+            claimCode,
+            claimedAt: serverTimestamp(),
+            claimConfirmed: false,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (waitlistSnap.exists()) {
+            tx.delete(targetWaitlistRef);
+          }
+        });
+
+        showFeedback(
+          `Assigned "${params.drop.title}" to ${safeName} (${claimCode}).`,
+          'success'
+        );
+        return true;
+      } catch (error) {
+        if (error instanceof Error) {
+          if (error.message === 'DROP_NOT_FOUND') {
+            showFeedback('This book is no longer in the room.', 'error');
+            return false;
+          }
+          if (error.message === 'ALREADY_CONFIRMED') {
+            showFeedback('This book is already confirmed and locked.', 'error');
+            return false;
+          }
+          if (error.message.startsWith('ALREADY_CLAIMED:')) {
+            const winner = error.message.slice('ALREADY_CLAIMED:'.length);
+            showFeedback(`Already claimed by ${winner}.`, 'error');
+            return false;
+          }
+        }
+        try {
+          handleFirestoreError(error, OperationType.UPDATE, dropPath);
+        } catch (wrapped) {
+          setFatalError(wrapped as Error);
+        }
+        return false;
+      } finally {
+        setAssigningDropId((curr) => (curr === params.drop.id ? null : curr));
+      }
+    },
+    [activeGroupId, isRoomAdmin, showFeedback, user]
+  );
+
   const relistProduct = useCallback(
     async (dropId: string) => {
       if (!activeGroupId || !user || !isRoomAdmin) return;
@@ -2649,6 +2741,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     hasHydrated,
     feedback,
     claimingDropId,
+    assigningDropId,
     releasingDropId,
     removingDropId,
     waitlistBusyDropId,
@@ -2676,6 +2769,7 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
     saveDeliveryDetails,
     saveCartDeliveryDetails,
     claimProduct,
+    assignDropToUser,
     releaseOwnClaim,
     confirmSale,
     joinWaitlist,

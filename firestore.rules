@@ -84,6 +84,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidDirectMessage(data, userId) {
+      return data.keys().hasAll(['customerId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'])
+        && data.keys().hasOnly(['customerId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt'])
+        && isValidId(data.customerId) && data.customerId == userId
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32
+        && data.senderRole is string && (data.senderRole == 'admin' || data.senderRole == 'buyer')
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
     function isValidRoom(data) {
       return data.keys().hasAll(['title', 'isActive', 'ownerId', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['title', 'isActive', 'pinnedNote', 'hostWhatsapp', 'ownerId', 'createdAt', 'updatedAt'])
@@ -280,6 +291,41 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidId(userId)
         && (request.auth.uid == userId || isAdmin());
+
+      // -------------------------------------------------------
+      // Subcollection: /users/{userId}/directMessages/{messageId}
+      // Strictly private 1-on-1 messages between customer and verified admin.
+      // -------------------------------------------------------
+      match /directMessages/{messageId} {
+        allow get: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(messageId)
+          && (request.auth.uid == userId || isAdmin())
+          && (resource == null || existing().customerId == userId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(userId)
+          && (request.auth.uid == userId || isAdmin())
+          && existing().customerId == userId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(messageId)
+          && isValidDirectMessage(incoming(), userId)
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (
+            (incoming().senderRole == 'admin' && isAdmin()) ||
+            (incoming().senderRole == 'buyer' && request.auth.uid == userId)
+          );
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(messageId)
+          && (existing().senderId == request.auth.uid || isAdmin());
+      }
     }
 
     // ---------------------------------------------------------

@@ -1228,3 +1228,105 @@ export function buildWhatsAppCartUrl(params: {
   }
   return `https://wa.me/?text=${encoded}`;
 }
+
+export function findContextualDropForMessage(
+  feedItems: readonly FeedItem[],
+  messageId: string
+): ProductDropItem | null {
+  const msgIndex = feedItems.findIndex(
+    (item) => item.kind === 'chat' && item.id === messageId
+  );
+
+  if (msgIndex > 0) {
+    for (let i = msgIndex - 1; i >= 0; i--) {
+      const candidate = feedItems[i];
+      if (candidate.kind === 'product' && candidate.status === 'available') {
+        return candidate;
+      }
+    }
+  }
+
+  // Fall back to the newest available drop in the room
+  for (let i = feedItems.length - 1; i >= 0; i--) {
+    const candidate = feedItems[i];
+    if (candidate.kind === 'product' && candidate.status === 'available') {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+export interface DirectMessageItem {
+  id: string;
+  customerId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  text: string;
+  createdAt: number;
+}
+
+export interface CustomerPurchaseRecord {
+  roomId: DropGroupId;
+  roomName: string;
+  drop: ProductDropItem;
+  delivery?: DeliveryDetailsItem | null;
+}
+
+export interface CustomerHistorySummary {
+  totalBooks: number;
+  confirmedBooks: number;
+  pendingBooks: number;
+  totalsByCurrency: CartCurrencyTotal[];
+  purchases: CustomerPurchaseRecord[];
+}
+
+export function summarizeCustomerPurchases(
+  records: readonly CustomerPurchaseRecord[]
+): CustomerHistorySummary {
+  const purchases = [...records].sort((a, b) => {
+    const aTime = a.drop.claimedAt ?? a.drop.createdAt;
+    const bTime = b.drop.claimedAt ?? b.drop.createdAt;
+    if (bTime !== aTime) return bTime - aTime;
+    return b.drop.id.localeCompare(a.drop.id);
+  });
+
+  let confirmedBooks = 0;
+  for (const rec of purchases) {
+    if (rec.drop.claimConfirmed) {
+      confirmedBooks += 1;
+    }
+  }
+
+  return {
+    totalBooks: purchases.length,
+    confirmedBooks,
+    pendingBooks: purchases.length - confirmedBooks,
+    totalsByCurrency: getCartTotalsByCurrency(purchases.map((p) => p.drop)),
+    purchases,
+  };
+}
+
+export function sortDirectMessages(
+  messages: readonly DirectMessageItem[]
+): DirectMessageItem[] {
+  return [...messages].sort((a, b) => {
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function countUnreadDirectMessages(
+  messages: readonly DirectMessageItem[],
+  viewerRole: UserRole,
+  lastReadMs: number
+): number {
+  let unread = 0;
+  for (const msg of messages) {
+    if (msg.senderRole !== viewerRole && msg.createdAt > lastReadMs) {
+      unread += 1;
+    }
+  }
+  return unread;
+}

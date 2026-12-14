@@ -7,10 +7,12 @@ import {
   buildWhatsAppCartMessage,
   buildWhatsAppCartUrl,
   claimProductDrop,
+  countUnreadDirectMessages,
   createEmptyRoomState,
   DROP_GROUPS,
   editProductDrop,
   filterFeedItems,
+  findContextualDropForMessage,
   formatCountdown,
   formatPrice,
   getCartTotalsByCurrency,
@@ -26,6 +28,8 @@ import {
   relistProductDrop,
   removeChatMessage,
   removeProductDrop,
+  sortDirectMessages,
+  summarizeCustomerPurchases,
   validateDeliveryDetailsInput,
   validateDropInput,
   validatePinnedNoteInput,
@@ -682,6 +686,175 @@ test('filterFeedItems and matchesBookSearch filter accurately by ageGroupFilter'
 
   assert.equal(filterFeedItems(feed, 'available', 'gruffalo', '0-2 yrs').length, 0);
   assert.equal(matchesBookSearch(feed[1] as never, 'board'), true);
+});
+
+test('findContextualDropForMessage picks nearest preceding available drop and falls back cleanly', () => {
+  const feed = mergeLiveFeed(
+    [
+      {
+        id: 'd1',
+        kind: 'product',
+        title: 'Dear Zoo',
+        price: 250,
+        currency: 'INR',
+        note: '',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 100,
+        status: 'available',
+      },
+      {
+        id: 'd2',
+        kind: 'product',
+        title: 'The Itchy-saurus',
+        price: 110,
+        currency: 'INR',
+        note: '',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 300,
+        status: 'available',
+      },
+      {
+        id: 'd3',
+        kind: 'product',
+        title: 'Already Claimed Book',
+        price: 200,
+        currency: 'INR',
+        note: '',
+        holdMinutes: 15,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 400,
+        status: 'claimed',
+        claimedBy: 'Maya',
+        claimedById: 'u-maya',
+        claimCode: 'AR-1234',
+        claimedAt: 410,
+      },
+    ],
+    [
+      {
+        id: 'm-early',
+        kind: 'chat',
+        authorName: 'Liam',
+        authorRole: 'buyer',
+        authorId: 'u-liam',
+        text: 'Ready!',
+        createdAt: 50,
+      },
+      {
+        id: 'm-after-d1',
+        kind: 'chat',
+        authorName: 'Ava',
+        authorRole: 'buyer',
+        authorId: 'u-ava',
+        text: 'Need this one!',
+        createdAt: 150,
+      },
+      {
+        id: 'm-after-d3',
+        kind: 'chat',
+        authorName: 'Noah',
+        authorRole: 'buyer',
+        authorId: 'u-noah',
+        text: 'Can I get the dinosaur book?',
+        createdAt: 450,
+      },
+    ]
+  );
+
+  // Message right after d1 picks d1
+  assert.equal(findContextualDropForMessage(feed, 'm-after-d1')?.id, 'd1');
+  // Message after claimed d3 skips claimed d3 and picks nearest preceding available d2
+  assert.equal(findContextualDropForMessage(feed, 'm-after-d3')?.id, 'd2');
+  // Early message before any drop falls back to newest available drop (d2)
+  assert.equal(findContextualDropForMessage(feed, 'm-early')?.id, 'd2');
+
+  // When no available drops exist, returns null
+  const onlyClaimed = feed.filter((item) => item.kind !== 'product' || item.status === 'claimed');
+  assert.equal(findContextualDropForMessage(onlyClaimed, 'm-after-d3'), null);
+});
+
+test('summarizeCustomerPurchases, sortDirectMessages, and countUnreadDirectMessages work accurately', () => {
+  const summary = summarizeCustomerPurchases([
+    {
+      roomId: 'group-12pm',
+      roomName: '12 PM Group',
+      drop: {
+        id: 'p1',
+        kind: 'product',
+        title: 'Dear Zoo',
+        price: 250,
+        currency: 'INR',
+        note: '',
+        holdMinutes: 15,
+        claimConfirmed: true,
+        postedBy: 'Host',
+        createdAt: 100,
+        status: 'claimed',
+        claimedBy: 'Owais',
+        claimedById: 'u-owais',
+        claimCode: 'AR-1111',
+        claimedAt: 200,
+      },
+    },
+    {
+      roomId: 'group-10pm',
+      roomName: '10 PM Group',
+      drop: {
+        id: 'p2',
+        kind: 'product',
+        title: 'The Itchy-saurus',
+        price: 110,
+        currency: 'INR',
+        note: '',
+        holdMinutes: 60,
+        claimConfirmed: false,
+        postedBy: 'Host',
+        createdAt: 300,
+        status: 'claimed',
+        claimedBy: 'Owais',
+        claimedById: 'u-owais',
+        claimCode: 'AR-2222',
+        claimedAt: 500,
+      },
+    },
+  ]);
+
+  assert.equal(summary.totalBooks, 2);
+  assert.equal(summary.confirmedBooks, 1);
+  assert.equal(summary.pendingBooks, 1);
+  assert.equal(summary.purchases[0].drop.id, 'p2');
+  assert.equal(summary.totalsByCurrency[0].total, 360);
+
+  const sortedDms = sortDirectMessages([
+    {
+      id: 'dm2',
+      customerId: 'u-owais',
+      senderId: 'u-owais',
+      senderName: 'Owais',
+      senderRole: 'buyer',
+      text: 'Thank you!',
+      createdAt: 2000,
+    },
+    {
+      id: 'dm1',
+      customerId: 'u-owais',
+      senderId: 'u-admin',
+      senderName: 'Host',
+      senderRole: 'admin',
+      text: 'Reserved your book!',
+      createdAt: 1000,
+    },
+  ]);
+
+  assert.equal(sortedDms[0].id, 'dm1');
+  assert.equal(countUnreadDirectMessages(sortedDms, 'buyer', 0), 1);
+  assert.equal(countUnreadDirectMessages(sortedDms, 'buyer', 1000), 0);
+  assert.equal(countUnreadDirectMessages(sortedDms, 'admin', 1000), 1);
 });
 
 

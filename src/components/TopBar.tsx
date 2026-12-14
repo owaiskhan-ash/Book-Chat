@@ -1,4 +1,4 @@
-import { ShoppingBag, Volume2, VolumeX } from 'lucide-react';
+import { Mail, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import type { FeedFilter, UserRole } from '../shared/dropEngine';
 import type { ScheduledDropCountdown } from '../shared/dropSchedule';
@@ -9,6 +9,7 @@ interface TopBarProps {
   availableCount: number;
   claimedCount: number;
   cartCount?: number;
+  unreadDmCount?: number;
   isSignedIn: boolean;
   isRoomAdmin: boolean;
   activeRole: UserRole;
@@ -19,6 +20,7 @@ interface TopBarProps {
   onGoHome: () => void;
   onOpenDropModal: () => void;
   onOpenCheckout?: () => void;
+  onOpenMessages?: () => void;
   onReturnToAdmin: () => void;
   onFocusName: () => void;
   onOpenSignIn: () => void;
@@ -30,6 +32,7 @@ export function TopBar({
   availableCount,
   claimedCount,
   cartCount = 0,
+  unreadDmCount = 0,
   isSignedIn,
   isRoomAdmin,
   activeRole,
@@ -40,6 +43,7 @@ export function TopBar({
   onGoHome,
   onOpenDropModal,
   onOpenCheckout,
+  onOpenMessages,
   onReturnToAdmin,
   onFocusName,
   onOpenSignIn,
@@ -192,6 +196,28 @@ export function TopBar({
               <VolumeX className="h-4 w-4 text-zinc-400" aria-hidden="true" />
             )}
           </button>
+
+          {isSignedIn && activeRole === 'buyer' && onOpenMessages && (
+            <button
+              type="button"
+              onClick={onOpenMessages}
+              data-testid="buyer-messages-button"
+              aria-label={
+                unreadDmCount > 0
+                  ? `Private messages (${unreadDmCount} unread)`
+                  : 'Private messages with host'
+              }
+              title="Private messages with host"
+              className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            >
+              <Mail className="h-4 w-4" aria-hidden="true" />
+              {unreadDmCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                  {unreadDmCount > 9 ? '9+' : unreadDmCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

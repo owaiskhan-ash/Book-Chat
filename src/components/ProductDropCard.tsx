@@ -57,6 +57,11 @@ interface ProductDropCardProps {
   onRemove: (dropId: string, dropTitle?: string, photoId?: string, videoId?: string) => void;
   onSwitchToBuyerPreview: () => void;
   onRequireSignIn: (reason: string, pendingAction?: PendingBuyerAction) => void;
+  onSelectCustomer?: (customer: {
+    userId: string;
+    displayName: string;
+    initialTab?: 'history' | 'messages';
+  }) => void;
 }
 
 export function ProductDropCard({
@@ -95,6 +100,7 @@ export function ProductDropCard({
   onRemove,
   onSwitchToBuyerPreview,
   onRequireSignIn,
+  onSelectCustomer,
 }: ProductDropCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
@@ -243,6 +249,35 @@ export function ProductDropCard({
     }
   };
 
+  const canInspectCustomer =
+    isRoomAdmin && activeRole === 'admin' && Boolean(onSelectCustomer);
+
+  const renderCustomerName = (
+    userId: string | undefined,
+    name: string | undefined
+  ) => {
+    const label = name || 'Buyer';
+    if (!canInspectCustomer || !userId || !onSelectCustomer) {
+      return label;
+    }
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          onSelectCustomer({
+            userId,
+            displayName: label,
+            initialTab: 'history',
+          })
+        }
+        title={`View ${label}'s purchase history & private chat`}
+        className="underline decoration-dotted underline-offset-4 transition-colors hover:decoration-solid"
+      >
+        {label}
+      </button>
+    );
+  };
+
   const renderStatusLabel = () => {
     if (isAvailable) {
       return <span className="font-medium text-zinc-900">Available</span>;
@@ -250,28 +285,43 @@ export function ProductDropCard({
     if (holdStatus.state === 'confirmed') {
       return (
         <span className="font-medium text-[#15803D]">
-          {isClaimedByMe ? 'Purchased by you' : `Sold to ${drop.claimedBy}`}
+          {isClaimedByMe ? (
+            'Purchased by you'
+          ) : (
+            <>Sold to {renderCustomerName(drop.claimedById, drop.claimedBy)}</>
+          )}
         </span>
       );
     }
     if (holdStatus.state === 'expired') {
       return (
         <span className="font-medium text-amber-700">
-          Hold expired · {isClaimedByMe ? 'You' : drop.claimedBy}
+          Hold expired ·{' '}
+          {isClaimedByMe
+            ? 'You'
+            : renderCustomerName(drop.claimedById, drop.claimedBy)}
         </span>
       );
     }
     if (holdStatus.state === 'active') {
       return (
         <span className="font-medium text-[#15803D] tabular-nums">
-          {isClaimedByMe ? 'Held for you' : `Held by ${drop.claimedBy}`} ·{' '}
-          {holdStatus.formatted} left
+          {isClaimedByMe ? (
+            'Held for you'
+          ) : (
+            <>Held by {renderCustomerName(drop.claimedById, drop.claimedBy)}</>
+          )}{' '}
+          · {holdStatus.formatted} left
         </span>
       );
     }
     return (
       <span className="font-medium text-[#15803D]">
-        {isClaimedByMe ? 'Claimed by you' : `Claimed by ${drop.claimedBy}`}
+        {isClaimedByMe ? (
+          'Claimed by you'
+        ) : (
+          <>Claimed by {renderCustomerName(drop.claimedById, drop.claimedBy)}</>
+        )}
       </span>
     );
   };
@@ -311,10 +361,10 @@ export function ProductDropCard({
       data-anim={justClaimed ? 'claimed' : isNewArrival ? 'arriving' : 'idle'}
       className={`my-4 max-w-xl overflow-hidden rounded-xl border transition-[border-color,background-color,box-shadow,transform] duration-300 ${
         isClaimedByMe
-          ? 'border-emerald-200/90 bg-white'
+          ? 'border-emerald-300/90 bg-white shadow-[0_1px_3px_rgba(24,24,27,0.06)]'
           : isAvailable
-            ? 'border-zinc-200/90 bg-white'
-            : 'border-zinc-200/60 bg-zinc-50/40'
+            ? 'border-zinc-200/90 bg-white shadow-[0_1px_3px_rgba(24,24,27,0.06)]'
+            : 'border-zinc-200/80 bg-[#FAF9F7] shadow-[0_1px_2px_rgba(24,24,27,0.04)]'
       } ${animationClass}`}
     >
       {parsedVideo ? (
@@ -767,10 +817,13 @@ export function ProductDropCard({
                 waitlist.length > 0 && (
                   <p className="text-xs text-zinc-500">
                     Waitlist:{' '}
-                    {waitlist
-                      .slice(0, 4)
-                      .map((entry, idx) => `${idx + 1}. ${entry.buyerName}`)
-                      .join(' · ')}
+                    {waitlist.slice(0, 4).map((entry, idx) => (
+                      <span key={entry.id}>
+                        {idx > 0 ? ' · ' : ''}
+                        {idx + 1}.{' '}
+                        {renderCustomerName(entry.userId, entry.buyerName)}
+                      </span>
+                    ))}
                     {waitlist.length > 4 ? ` +${waitlist.length - 4} more` : ''}
                   </p>
                 )}
@@ -971,9 +1024,41 @@ export function ProductDropCard({
                 <div className="border-t border-zinc-200/70 pt-3">
                   {deliveryDetails ? (
                     <div className="rounded-lg border border-zinc-200/80 bg-white px-3.5 py-2.5 text-xs">
-                      <div className="flex items-center gap-1.5 font-medium text-zinc-800">
-                        <Lock className="h-3 w-3 text-zinc-500" aria-hidden="true" />
-                        <span>Private buyer delivery details</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-medium text-zinc-800">
+                          <Lock className="h-3 w-3 text-zinc-500" aria-hidden="true" />
+                          <span>Private buyer delivery details</span>
+                        </div>
+                        {onSelectCustomer && drop.claimedById && (
+                          <div className="flex items-center gap-3 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectCustomer({
+                                  userId: drop.claimedById!,
+                                  displayName: drop.claimedBy || 'Buyer',
+                                  initialTab: 'history',
+                                })
+                              }
+                              className="font-medium text-zinc-700 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-950"
+                            >
+                              History
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSelectCustomer({
+                                  userId: drop.claimedById!,
+                                  displayName: drop.claimedBy || 'Buyer',
+                                  initialTab: 'messages',
+                                })
+                              }
+                              className="font-medium text-[#15803D] underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900"
+                            >
+                              Message
+                            </button>
+                          </div>
+                        )}
                       </div>
                       <p className="mt-1.5 text-zinc-700">
                         <span className="font-medium text-zinc-900">Contact:</span>{' '}
@@ -992,10 +1077,29 @@ export function ProductDropCard({
                       )}
                     </div>
                   ) : (
-                    <p className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
-                      <Lock className="h-3 w-3" aria-hidden="true" />
-                      <span>Waiting for {drop.claimedBy} to share delivery details</span>
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <p className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <Lock className="h-3 w-3" aria-hidden="true" />
+                        <span>
+                          Waiting for {renderCustomerName(drop.claimedById, drop.claimedBy)} to share delivery details
+                        </span>
+                      </p>
+                      {onSelectCustomer && drop.claimedById && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectCustomer({
+                              userId: drop.claimedById!,
+                              displayName: drop.claimedBy || 'Buyer',
+                              initialTab: 'messages',
+                            })
+                          }
+                          className="text-[11px] font-medium text-[#15803D] underline decoration-emerald-300 underline-offset-4 hover:text-emerald-900 whitespace-nowrap"
+                        >
+                          Message {drop.claimedBy}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

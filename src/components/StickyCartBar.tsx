@@ -62,7 +62,7 @@ export function StickyCartBar({
   return (
     <div
       data-testid="sticky-cart-bar"
-      className="sticky bottom-[76px] z-20 mb-2 animate-aire-chat-arrive rounded-xl border border-emerald-200/90 bg-white/95 px-3.5 py-2.5 shadow-sm shadow-zinc-950/5 backdrop-blur-sm"
+      className="sticky bottom-[76px] z-20 mx-3 sm:mx-5 mb-2.5 animate-aire-chat-arrive rounded-xl border border-emerald-200/90 bg-white/95 px-3.5 py-2.5 shadow-sm shadow-zinc-950/10 backdrop-blur-sm"
     >
       <div className="flex items-center justify-between gap-3">
         <button

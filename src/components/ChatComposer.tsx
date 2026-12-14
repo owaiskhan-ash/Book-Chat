@@ -47,8 +47,8 @@ export function ChatComposer({
 
   if (!isSignedIn) {
     return (
-      <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-1 sm:py-4 backdrop-blur-sm">
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3 py-0.5 sm:px-3.5 sm:py-1.5">
+      <div className="sticky bottom-0 z-20 rounded-b-2xl border-t border-zinc-300/75 bg-[#E3DFD7]/95 px-3 py-2 sm:px-5 sm:py-3.5 backdrop-blur-sm">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3 py-1 sm:px-3.5 sm:py-1.5 shadow-[0_1px_2px_rgba(24,24,27,0.04)]">
           <span className="truncate text-xs sm:text-sm text-zinc-500">
             Sign in with Google to chat or claim books
           </span>
@@ -65,7 +65,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="sticky bottom-0 z-20 border-t border-zinc-200/70 bg-[#FBFBFB]/95 py-1.5 sm:py-4 backdrop-blur-sm">
+    <div className="sticky bottom-0 z-20 rounded-b-2xl border-t border-zinc-300/75 bg-[#E3DFD7]/95 px-3 py-2 sm:px-5 sm:py-3.5 backdrop-blur-sm">
       <form onSubmit={handleSubmit} noValidate className="flex items-center gap-2.5">
         <label htmlFor="live-chat-input" className="sr-only">
           Chat message

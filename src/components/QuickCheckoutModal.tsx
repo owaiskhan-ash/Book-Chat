@@ -153,7 +153,7 @@ export function QuickCheckoutModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/30 p-0 sm:items-center sm:p-4 backdrop-blur-[2px]"
+      className="animate-aire-backdrop fixed inset-0 z-50 flex items-end justify-center bg-zinc-950/30 p-0 sm:items-center sm:p-4 backdrop-blur-[2px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !savingCartDelivery) {
           onClose();
@@ -165,7 +165,7 @@ export function QuickCheckoutModal({
         aria-modal="true"
         aria-labelledby="quick-checkout-title"
         data-testid="quick-checkout-modal"
-        className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-zinc-200 bg-white shadow-xl shadow-zinc-950/10 sm:rounded-2xl"
+        className="animate-aire-sheet flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-zinc-200 bg-white shadow-xl shadow-zinc-950/10 sm:rounded-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-zinc-200/80 px-5 py-4 sm:px-6 sm:py-5">
@@ -469,7 +469,7 @@ export function QuickCheckoutModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="checkout-whatsapp-btn"
-                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#15803D] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
+                className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#15803D] px-5 py-2.5 text-sm font-medium text-white transition-[background-color,transform] duration-150 hover:bg-emerald-800 active:scale-[0.98] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
               >
                 <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Send Cart on WhatsApp</span>
@@ -477,7 +477,7 @@ export function QuickCheckoutModal({
               <button
                 type="button"
                 onClick={handleCopyCart}
-                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap"
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 transition-[border-color,color,transform] duration-150 hover:border-zinc-400 hover:text-zinc-900 active:scale-[0.97] whitespace-nowrap"
               >
                 {copiedCart ? (
                   <>

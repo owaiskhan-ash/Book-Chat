@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Pin, Search, X } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CalendarPlus, Check, Pin, Search, X } from 'lucide-react';
 import {
   AGE_GROUPS,
   AGE_GROUP_LABELS,
+  DROP_GROUPS,
   filterFeedItems,
   findContextualDropForMessage,
   formatPrice,
@@ -17,8 +18,13 @@ import {
   type FeedFilter,
   type ProductDropItem,
 } from './shared/dropEngine';
-import { getNextScheduledDrop } from './shared/dropSchedule';
+import { getNextScheduledDrop, pickDefaultDropGroup } from './shared/dropSchedule';
 import { useLiveDropRoom, type BookDropPayload } from './hooks/useLiveDropRoom';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  downloadDropCalendarReminder,
+  useDropNotifications,
+} from './hooks/useDropNotifications';
 import {
   useAdminCustomerInspector,
   useAdminInbox,
@@ -40,9 +46,16 @@ import { CustomerProfileModal } from './components/CustomerProfileModal';
 import { BuyerMessagesModal } from './components/BuyerMessagesModal';
 import { AdminInboxModal } from './components/AdminInboxModal';
 import { AdminOrdersModal } from './components/AdminOrdersModal';
+import { AppBootSkeleton, FeedLoadingSkeleton } from './components/LoadingSkeletons';
+import { OfflineIndicator, PWAInstallBanner } from './components/PWAInstallBanner';
 import { formatTime } from './utils/ephemeralCache';
 
 export default function App() {
+  const [explicitHome, setExplicitHome] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('groups') === 'all';
+  });
+
   const [activeGroupId, setActiveGroupId] = useState<DropGroupId | null>(() =>
     typeof window !== 'undefined' ? parseGroupFromSearch(window.location.search) : null
   );
@@ -51,6 +64,18 @@ export default function App() {
     () => getDropGroupById(activeGroupId),
     [activeGroupId]
   );
+
+  const pwa = usePWAInstall();
+  const dropAlerts = useDropNotifications({
+    isIOS: pwa.isIOS,
+    isInstalled: pwa.isInstalled,
+  });
+  const {
+    enabled: dropAlertsEnabled,
+    notifyDropEvent,
+    toggleAlerts: toggleDropAlertsAction,
+  } = dropAlerts;
+  const [alertNotice, setAlertNotice] = useState<string | null>(null);
 
   const {
     authReady,
@@ -200,20 +225,36 @@ export default function App() {
   const prevItemCountRef = useRef<number>(items.length);
   const knownFeedIdsRef = useRef<Set<string>>(new Set());
   const feedSeededForGroupRef = useRef<string | null>(null);
+  const prevRoomActiveRef = useRef<boolean>(false);
 
-  const syncUrlGroup = useCallback((nextGroupId: DropGroupId | null) => {
+  const syncUrlGroup = useCallback((nextGroupId: DropGroupId | null, showAllGroups = false) => {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
     if (nextGroupId) {
       url.searchParams.set('group', nextGroupId);
+      url.searchParams.delete('groups');
     } else {
       url.searchParams.delete('group');
+      if (showAllGroups) {
+        url.searchParams.set('groups', 'all');
+      } else {
+        url.searchParams.delete('groups');
+      }
     }
     window.history.replaceState({}, '', `${url.pathname}${url.search}`);
   }, []);
 
+  // Auto-open the currently live or most active drop room on root visits (skip the extra group-picker click)
+  useEffect(() => {
+    if (!authReady || activeGroupId || explicitHome || statsLoading) return;
+    const bestGroupId = pickDefaultDropGroup(Date.now(), groupStats);
+    setActiveGroupId(bestGroupId);
+    syncUrlGroup(bestGroupId);
+  }, [activeGroupId, authReady, explicitHome, groupStats, statsLoading, syncUrlGroup]);
+
   const handleSelectGroup = useCallback(
     (groupId: DropGroupId) => {
+      setExplicitHome(false);
       setActiveGroupId(groupId);
       setFilter('all');
       setAgeGroupFilter('all');
@@ -226,6 +267,7 @@ export default function App() {
   );
 
   const handleGoHome = useCallback(() => {
+    setExplicitHome(true);
     setActiveGroupId(null);
     setFilter('all');
     setAgeGroupFilter('all');
@@ -237,8 +279,27 @@ export default function App() {
     setEditingDrop(null);
     setEditingDraft(null);
     setDefaultSaveAsDraft(false);
-    syncUrlGroup(null);
+    syncUrlGroup(null, true);
   }, [syncUrlGroup]);
+
+  const handleToggleDropAlerts = useCallback(async () => {
+    const res = await toggleDropAlertsAction();
+    setAlertNotice(res.message);
+  }, [toggleDropAlertsAction]);
+
+  const handleDownloadCalendar = useCallback((groupId: DropGroupId) => {
+    downloadDropCalendarReminder(groupId);
+    const group = getDropGroupById(groupId);
+    setAlertNotice(
+      `Calendar reminder downloaded for ${group?.name ?? 'this drop'} (Mon, Wed & Fri with direct room link).`
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!alertNotice) return;
+    const timer = window.setTimeout(() => setAlertNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [alertNotice]);
 
   // Lightweight 1-second clock powering both the live header drop countdown and active claim hold timers
   useEffect(() => {
@@ -283,7 +344,7 @@ export default function App() {
     if (!activeGroupId) {
       knownFeedIdsRef.current.clear();
       feedSeededForGroupRef.current = null;
-      setArrivingIds(new Set());
+      setArrivingIds((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
     if (!hasHydrated) return;
@@ -291,19 +352,32 @@ export default function App() {
     if (feedSeededForGroupRef.current !== activeGroupId) {
       knownFeedIdsRef.current = new Set(items.map((item) => item.id));
       feedSeededForGroupRef.current = activeGroupId;
-      setArrivingIds(new Set());
+      setArrivingIds((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
 
     const newlyAdded: string[] = [];
+    const newlyDroppedBooks: ProductDropItem[] = [];
     for (const item of items) {
       if (!knownFeedIdsRef.current.has(item.id)) {
         knownFeedIdsRef.current.add(item.id);
         newlyAdded.push(item.id);
+        if (item.kind === 'product' && item.status === 'available') {
+          newlyDroppedBooks.push(item);
+        }
       }
     }
 
     if (newlyAdded.length === 0) return;
+
+    if (newlyDroppedBooks.length > 0 && dropAlertsEnabled && activeGroup) {
+      const latest = newlyDroppedBooks[newlyDroppedBooks.length - 1];
+      void notifyDropEvent({
+        title: `New Book in ${activeGroup.name}`,
+        body: `${latest.title} (${formatPrice(latest.price, latest.currency)}) is available now. Tap to claim first.`,
+        tag: `drop-${latest.id}`,
+      });
+    }
 
     setArrivingIds((prev) => {
       const next = new Set(prev);
@@ -320,7 +394,21 @@ export default function App() {
     }, 1200);
 
     return () => window.clearTimeout(timer);
-  }, [activeGroupId, hasHydrated, items]);
+  }, [activeGroup, activeGroupId, dropAlertsEnabled, hasHydrated, items, notifyDropEvent]);
+
+  // Fire a browser alert when the current room opens live while alerts are enabled
+  useEffect(() => {
+    const wasActive = prevRoomActiveRef.current;
+    prevRoomActiveRef.current = roomActive;
+    if (!hasHydrated || !activeGroup) return;
+    if (!wasActive && roomActive && dropAlertsEnabled) {
+      void notifyDropEvent({
+        title: `${activeGroup.name} is Live!`,
+        body: 'The host just opened the room. Jump in to browse and claim books first.',
+        tag: `room-open-${activeGroup.id}`,
+      });
+    }
+  }, [activeGroup, dropAlertsEnabled, hasHydrated, notifyDropEvent, roomActive]);
 
   useEffect(() => {
     if (
@@ -440,12 +528,8 @@ export default function App() {
     setEditingPinnedNote(false);
   };
 
-  if (!authReady) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FBFBFB] text-sm text-zinc-400">
-        Opening Book Store...
-      </div>
-    );
+  if (!authReady || (!activeGroup && !explicitHome && statsLoading)) {
+    return <AppBootSkeleton />;
   }
 
   if (!activeGroup) {
@@ -459,11 +543,19 @@ export default function App() {
           statsLoading={statsLoading}
           countdown={nextDropCountdown}
           soundEnabled={soundEnabled}
+          pwaInstalled={pwa.isInstalled}
+          pwaInstallable={pwa.isInstallable}
+          pwaIsIOS={pwa.isIOS}
+          pwaBannerDismissed={pwa.bannerDismissed}
+          onInstallPWA={pwa.install}
+          onDismissPWABanner={pwa.dismissBanner}
+          onDownloadCalendar={handleDownloadCalendar}
           onToggleSound={toggleSound}
           onSelectGroup={handleSelectGroup}
           onOpenSignIn={() => openSignInModal()}
           onSignOut={() => void handleSignOut()}
         />
+        <OfflineIndicator />
         <SignInModal
           open={signInModalOpen}
           reason={authPromptReason}
@@ -512,22 +604,56 @@ export default function App() {
         onOpenSignIn={() => openSignInModal()}
       />
 
+      <PWAInstallBanner
+        isInstalled={pwa.isInstalled}
+        isInstallable={pwa.isInstallable}
+        isIOS={pwa.isIOS}
+        dismissed={pwa.bannerDismissed}
+        onInstall={pwa.install}
+        onDismiss={pwa.dismissBanner}
+      />
+
       <div className="mx-auto flex w-full max-w-5xl flex-1 gap-10 px-4 sm:px-8">
         {/* Main Airy Live Chat & Book Stream */}
         <main className="flex min-w-0 flex-1 flex-col">
-          {/* Quiet non-sticky group context bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/60 py-3 text-xs text-zinc-500">
+          {/* Quiet non-sticky group context bar with 1-tap room switch & alert controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-200/60 py-2.5 text-xs text-zinc-500">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleGoHome}
+                data-testid="back-to-groups-btn"
                 className="inline-flex items-center gap-1 font-medium text-zinc-700 transition-colors hover:text-zinc-900 whitespace-nowrap"
               >
                 <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Groups</span>
               </button>
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-zinc-900">{activeGroup.name}</span>
+              <div
+                role="group"
+                aria-label="Quick switch drop room"
+                data-testid="inline-room-switcher"
+                className="inline-flex items-center gap-1"
+              >
+                {DROP_GROUPS.map((group) => {
+                  const isCurrent = group.id === activeGroup.id;
+                  return (
+                    <button
+                      key={group.id}
+                      type="button"
+                      aria-pressed={isCurrent}
+                      onClick={() => handleSelectGroup(group.id)}
+                      className={`rounded-md px-2 py-0.5 text-xs transition-colors whitespace-nowrap ${
+                        isCurrent
+                          ? 'bg-zinc-900 font-medium text-white'
+                          : 'text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900'
+                      }`}
+                    >
+                      {group.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
               <span aria-hidden="true" className="hidden sm:inline">
                 ·
               </span>
@@ -547,13 +673,46 @@ export default function App() {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMobileDrawerOpen(true)}
-              className="font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap lg:hidden"
-            >
-              Room &amp; Account
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleToggleDropAlerts()}
+                aria-pressed={dropAlerts.enabled}
+                data-testid="context-drop-alerts-btn"
+                title={dropAlerts.enabled ? 'Drop alerts enabled' : 'Notify me when drops start'}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  dropAlerts.enabled
+                    ? 'bg-emerald-50 text-[#15803D]'
+                    : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+                }`}
+              >
+                {dropAlerts.enabled ? (
+                  <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{dropAlerts.enabled ? 'Alerts On' : 'Alerts'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadCalendar(activeGroup.id)}
+                data-testid="context-calendar-btn"
+                title="Add Mon/Wed/Fri drop reminder to Calendar"
+                className="hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 whitespace-nowrap"
+              >
+                <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Remind</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(true)}
+                className="font-medium text-zinc-800 underline decoration-zinc-300 underline-offset-4 hover:text-zinc-900 whitespace-nowrap lg:hidden"
+              >
+                Room &amp; Account
+              </button>
+            </div>
           </div>
 
           {/* Pinned Room Rules / Host Announcement */}
@@ -716,22 +875,25 @@ export default function App() {
           )}
 
           {/* Subtle non-blocking feedback notice */}
-          {feedback && (
+          {(feedback || alertNotice) && (
             <div
               role="status"
               aria-live="polite"
               className={`mt-5 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 text-sm ${
-                feedback.tone === 'error'
+                feedback?.tone === 'error'
                   ? 'border-red-200 bg-red-50/70 text-red-800'
-                  : feedback.tone === 'success'
+                  : feedback?.tone === 'success'
                     ? 'border-emerald-200 bg-emerald-50/70 text-[#15803D]'
                     : 'border-zinc-200 bg-white text-zinc-700'
               }`}
             >
-              <span>{feedback.message}</span>
+              <span>{feedback ? feedback.message : alertNotice}</span>
               <button
                 type="button"
-                onClick={dismissFeedback}
+                onClick={() => {
+                  if (feedback) dismissFeedback();
+                  if (alertNotice) setAlertNotice(null);
+                }}
                 aria-label="Dismiss notification"
                 className="flex h-8 w-8 items-center justify-center rounded-md opacity-70 hover:opacity-100"
               >
@@ -749,11 +911,7 @@ export default function App() {
             {/* Feed Stream */}
             <div data-testid="live-feed" className="flex-1 px-3 py-5 sm:px-5 sm:py-6">
               {!hasHydrated ? (
-                <div className="flex min-h-[42vh] items-center justify-center py-16">
-                  <p className="text-sm text-zinc-600">
-                    Opening {activeGroup.name}...
-                  </p>
-                </div>
+                <FeedLoadingSkeleton groupName={activeGroup.name} />
             ) : !roomActive ? (
               <div className="flex min-h-[46vh] flex-col items-center justify-center py-16 text-center">
                 <p className="text-xs text-zinc-500">
@@ -1224,9 +1382,16 @@ export default function App() {
               drafts={drafts}
               publishingDraftId={publishingDraftId}
               adminUnreadInboxCount={adminInbox.unreadCount}
+              dropAlertsEnabled={dropAlerts.enabled}
+              pwaInstalled={pwa.isInstalled}
+              pwaInstallable={pwa.isInstallable}
+              pwaIsIOS={pwa.isIOS}
               nameInputRef={desktopNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
+              onToggleDropAlerts={() => void handleToggleDropAlerts()}
+              onDownloadCalendar={handleDownloadCalendar}
+              onInstallPWA={pwa.install}
               onDisplayNameChange={updateDisplayName}
               onSaveUserWhatsapp={saveUserWhatsapp}
               onSaveHostWhatsapp={saveHostWhatsapp}
@@ -1251,7 +1416,7 @@ export default function App() {
       {/* Mobile Room Drawer */}
       {mobileDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-zinc-950/25 backdrop-blur-[2px] lg:hidden"
+          className="animate-aire-backdrop fixed inset-0 z-50 flex justify-end bg-zinc-950/25 backdrop-blur-[2px] lg:hidden"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) {
               setMobileDrawerOpen(false);
@@ -1262,7 +1427,7 @@ export default function App() {
             role="dialog"
             aria-modal="true"
             aria-label="Room details"
-            className="h-full w-full max-w-xs overflow-y-auto bg-[#FBFBFB] p-6 shadow-xl"
+            className="animate-aire-drawer-right h-full w-full max-w-xs overflow-y-auto bg-[#FBFBFB] p-6 shadow-xl"
           >
             <div className="mb-6 flex items-center justify-between border-b border-zinc-200/70 pb-4">
               <span className="font-display text-xl font-medium text-zinc-900">
@@ -1294,9 +1459,16 @@ export default function App() {
               drafts={drafts}
               publishingDraftId={publishingDraftId}
               adminUnreadInboxCount={adminInbox.unreadCount}
+              dropAlertsEnabled={dropAlerts.enabled}
+              pwaInstalled={pwa.isInstalled}
+              pwaInstallable={pwa.isInstallable}
+              pwaIsIOS={pwa.isIOS}
               nameInputRef={mobileNameRef}
               onSelectGroup={handleSelectGroup}
               onGoHome={handleGoHome}
+              onToggleDropAlerts={() => void handleToggleDropAlerts()}
+              onDownloadCalendar={handleDownloadCalendar}
+              onInstallPWA={pwa.install}
               onDisplayNameChange={updateDisplayName}
               onSaveUserWhatsapp={saveUserWhatsapp}
               onSaveHostWhatsapp={saveHostWhatsapp}
@@ -1469,6 +1641,8 @@ export default function App() {
         onSelectCustomer={handleOpenCustomerProfile}
         onClose={() => setAdminOrdersOpen(false)}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

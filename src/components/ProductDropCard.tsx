@@ -17,6 +17,7 @@ import {
 } from '../shared/dropEngine';
 import { formatTime } from '../utils/ephemeralCache';
 import type { PendingBuyerAction, SavedDeliveryDefaults } from '../hooks/useLiveDropRoom';
+import { ClaimCelebrationBurst } from './ClaimCelebrationBurst';
 
 interface ProductDropCardProps {
   drop: ProductDropItem;
@@ -117,7 +118,7 @@ export function ProductDropCard({
     prevStatusRef.current = drop.status;
     if (prev === 'available' && drop.status === 'claimed') {
       setJustClaimed(true);
-      const timer = window.setTimeout(() => setJustClaimed(false), 1250);
+      const timer = window.setTimeout(() => setJustClaimed(false), 1550);
       return () => window.clearTimeout(timer);
     }
   }, [drop.status]);
@@ -370,29 +371,40 @@ export function ProductDropCard({
       data-testid={`product-drop-${drop.id}`}
       data-status={drop.status}
       data-anim={justClaimed ? 'claimed' : isNewArrival ? 'arriving' : 'idle'}
-      className={`my-4 max-w-xl overflow-hidden rounded-xl border transition-[border-color,background-color,box-shadow,transform] duration-300 ${
+      className={`relative my-4 max-w-xl overflow-hidden rounded-xl border transition-[border-color,background-color,box-shadow,transform] duration-300 ${
         isClaimedByMe
           ? 'border-emerald-300/90 bg-white shadow-[0_1px_3px_rgba(24,24,27,0.06)]'
           : isAvailable
-            ? 'border-zinc-200/90 bg-white shadow-[0_1px_3px_rgba(24,24,27,0.06)]'
+            ? 'border-zinc-200/90 bg-white shadow-[0_1px_3px_rgba(24,24,27,0.06)] hover:shadow-[0_8px_24px_-14px_rgba(24,24,27,0.16)]'
             : 'border-zinc-200/80 bg-[#FAF9F7] shadow-[0_1px_2px_rgba(24,24,27,0.04)]'
       } ${animationClass}`}
     >
+      <ClaimCelebrationBurst active={justClaimed && isClaimedByMe} />
+
       {parsedVideo ? (
-        <div className="border-b border-zinc-200/70 bg-zinc-950">
+        <div
+          data-testid="book-video-frame"
+          className="relative overflow-hidden border-b border-zinc-200/70 bg-gradient-to-br from-[#2C2722] via-[#1F1C19] to-[#29241F]"
+        >
           {parsedVideo.kind === 'native' ? (
             !videoFailed ? (
-              <video
-                src={parsedVideo.src}
-                poster={displayImageUrl && !imgFailed ? displayImageUrl : undefined}
-                controls
-                playsInline
-                preload="metadata"
-                onError={() => setVideoFailed(true)}
-                className={`max-h-[420px] w-full bg-zinc-950 object-contain transition-opacity duration-200 ${
-                  isAvailable ? 'opacity-100' : 'opacity-85'
-                }`}
-              />
+              <div className="relative px-3 py-3 sm:px-4 sm:py-3.5">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_20%,rgba(255,246,232,0.10),transparent_70%)]"
+                />
+                <video
+                  src={parsedVideo.src}
+                  poster={displayImageUrl && !imgFailed ? displayImageUrl : undefined}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  onError={() => setVideoFailed(true)}
+                  className={`relative mx-auto block max-h-[400px] w-auto max-w-full rounded-lg bg-[#171412] object-contain shadow-[0_12px_30px_-10px_rgba(0,0,0,0.68)] ring-1 ring-white/12 transition-opacity duration-200 ${
+                    isAvailable ? 'opacity-100' : 'opacity-85'
+                  }`}
+                />
+              </div>
             ) : (
               <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 bg-[#F4F3F1] p-6 text-center text-zinc-500">
                 <Film className="h-6 w-6 stroke-[1.5]" aria-hidden="true" />
@@ -412,7 +424,13 @@ export function ProductDropCard({
             )
           ) : (
             <div className="bg-[#F4F3F1]">
-              <div className={parsedVideo.aspect === 'portrait' ? 'bg-zinc-950/95 py-2' : 'bg-zinc-950'}>
+              <div
+                className={
+                  parsedVideo.aspect === 'portrait'
+                    ? 'relative bg-gradient-to-br from-[#2C2722] via-[#1F1C19] to-[#29241F] px-3 py-3 sm:py-3.5'
+                    : 'bg-[#1F1C19]'
+                }
+              >
                 <iframe
                   src={parsedVideo.embedUrl}
                   title={`${drop.title} video`}
@@ -421,7 +439,7 @@ export function ProductDropCard({
                   referrerPolicy="no-referrer"
                   className={
                     parsedVideo.aspect === 'portrait'
-                      ? 'mx-auto aspect-[9/16] max-h-[420px] w-full max-w-[260px] border-0'
+                      ? 'mx-auto aspect-[9/16] max-h-[400px] w-full max-w-[248px] rounded-lg border-0 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.68)] ring-1 ring-white/12'
                       : 'aspect-video w-full border-0'
                   }
                 />
@@ -543,7 +561,7 @@ export function ProductDropCard({
                   <button
                     type="submit"
                     disabled={isClaiming || isWaitlistBusy}
-                    className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0"
+                    className="min-h-10 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] whitespace-nowrap shrink-0"
                   >
                     {namePromptAction === 'waitlist'
                       ? isWaitlistBusy
@@ -581,7 +599,7 @@ export function ProductDropCard({
                   disabled={isClaiming}
                   onClick={handleBuyClick}
                   aria-label={`Buy ${drop.title} for ${formatPrice(drop.price, drop.currency)}`}
-                  className="min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                  className="btn-aire-sheen min-h-10 rounded-lg bg-zinc-900 px-5 py-2 text-sm font-medium text-white shadow-xs transition-[background-color,transform,box-shadow] duration-150 hover:bg-zinc-800 hover:shadow-sm active:scale-[0.97] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                 >
                   {isClaiming ? 'Claiming...' : 'Buy Now'}
                 </button>
@@ -727,7 +745,7 @@ export function ProductDropCard({
                         disabled={isWaitlistBusy}
                         onClick={handleJoinWaitlistClick}
                         aria-label={`Join waitlist for ${drop.title}`}
-                        className="min-h-10 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 disabled:opacity-60 whitespace-nowrap shrink-0"
+                        className="min-h-10 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 transition-[border-color,color,transform] duration-150 hover:border-zinc-400 hover:text-zinc-900 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap shrink-0"
                       >
                         {isWaitlistBusy ? 'Joining...' : 'Join Waitlist'}
                       </button>
@@ -980,7 +998,7 @@ export function ProductDropCard({
                           href={whatsappCartUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-emerald-800 active:scale-[0.97] whitespace-nowrap shrink-0"
                         >
                           <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
@@ -993,7 +1011,7 @@ export function ProductDropCard({
                           <button
                             type="button"
                             onClick={onOpenCheckout}
-                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,color,transform] duration-150 hover:border-zinc-400 hover:text-zinc-900 active:scale-[0.97] whitespace-nowrap shrink-0"
                           >
                             {cartItemsForWhatsApp.length > 1
                               ? 'Quick Checkout'
@@ -1003,7 +1021,7 @@ export function ProductDropCard({
                           <button
                             type="button"
                             onClick={openDeliveryForm}
-                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-900 whitespace-nowrap shrink-0"
+                            className="min-h-9 rounded-lg border border-zinc-300 bg-white px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,color,transform] duration-150 hover:border-zinc-400 hover:text-zinc-900 active:scale-[0.97] whitespace-nowrap shrink-0"
                           >
                             Add Delivery Details
                           </button>
@@ -1017,7 +1035,7 @@ export function ProductDropCard({
                         href={whatsappCartUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap shrink-0"
+                        className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-1.5 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-emerald-800 active:scale-[0.97] whitespace-nowrap shrink-0"
                       >
                         <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>

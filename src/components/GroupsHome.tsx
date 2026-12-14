@@ -1,5 +1,6 @@
-import { ArrowRight, Volume2, VolumeX } from 'lucide-react';
+import { ArrowRight, CalendarPlus, Volume2, VolumeX } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { PWAInstallBanner } from './PWAInstallBanner';
 import {
   DROP_GROUPS,
   type DropGroupConfig,
@@ -21,6 +22,13 @@ interface GroupsHomeProps {
   statsLoading: boolean;
   countdown: ScheduledDropCountdown;
   soundEnabled: boolean;
+  pwaInstalled: boolean;
+  pwaInstallable: boolean;
+  pwaIsIOS: boolean;
+  pwaBannerDismissed: boolean;
+  onInstallPWA: () => Promise<boolean>;
+  onDismissPWABanner: () => void;
+  onDownloadCalendar: (groupId: DropGroupId) => void;
   onToggleSound: () => void;
   onSelectGroup: (groupId: DropGroupId) => void;
   onOpenSignIn: () => void;
@@ -35,6 +43,13 @@ export function GroupsHome({
   statsLoading,
   countdown,
   soundEnabled,
+  pwaInstalled,
+  pwaInstallable,
+  pwaIsIOS,
+  pwaBannerDismissed,
+  onInstallPWA,
+  onDismissPWABanner,
+  onDownloadCalendar,
   onToggleSound,
   onSelectGroup,
   onOpenSignIn,
@@ -77,7 +92,7 @@ export function GroupsHome({
               {countdown.isLiveWindow && (
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+                  className="animate-aire-live-pulse h-1.5 w-1.5 rounded-full bg-[#15803D] text-[#15803D]"
                 />
               )}
               <span>{countdown.compactLabel}</span>
@@ -113,7 +128,7 @@ export function GroupsHome({
                 type="button"
                 disabled={signingIn}
                 onClick={onOpenSignIn}
-                className="min-h-8 md:min-h-10 rounded-lg bg-zinc-900 px-3 sm:px-4 py-1.5 md:py-2 text-xs sm:text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                className="min-h-8 md:min-h-10 rounded-lg bg-zinc-900 px-3 sm:px-4 py-1.5 md:py-2 text-xs sm:text-sm font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
               >
                 Sign In
               </button>
@@ -135,7 +150,7 @@ export function GroupsHome({
             {countdown.isLiveWindow && (
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+                className="animate-aire-live-pulse h-1.5 w-1.5 rounded-full bg-[#15803D] text-[#15803D]"
               />
             )}
             <span>{countdown.compactLabel}</span>
@@ -165,6 +180,15 @@ export function GroupsHome({
         </div>
       </header>
 
+      <PWAInstallBanner
+        isInstalled={pwaInstalled}
+        isInstallable={pwaInstallable}
+        isIOS={pwaIsIOS}
+        dismissed={pwaBannerDismissed}
+        onInstall={onInstallPWA}
+        onDismiss={onDismissPWABanner}
+      />
+
       {/* Airy Centered Groups Selection */}
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center px-4 py-12 sm:px-8 sm:py-20">
         <div className="max-w-xl">
@@ -174,11 +198,11 @@ export function GroupsHome({
           <h1 className="mt-3 font-display text-3xl sm:text-4xl font-medium tracking-tight text-zinc-900 text-balance">
             Choose a drop group
           </h1>
-          <p className="mt-3 text-[15px] leading-relaxed text-zinc-600">
-            {isRoomAdmin
-              ? 'Open either group to post books live, moderate chat, and manage claims.'
-              : 'Join a scheduled drop room below to browse live books, chat, and claim instantly.'}
-          </p>
+          {!isRoomAdmin && (
+            <p className="mt-3 text-[15px] leading-relaxed text-zinc-600">
+              Join a scheduled drop room below to browse live books, chat, and claim instantly.
+            </p>
+          )}
         </div>
 
         <div className="mt-10 grid grid-cols-1 gap-6 md:grid-cols-2">
@@ -200,7 +224,7 @@ export function GroupsHome({
               <article
                 key={group.id}
                 data-testid={`group-card-${group.id}`}
-                className="flex flex-col justify-between rounded-2xl border border-zinc-200/90 bg-white p-6 sm:p-8 transition-colors duration-150 hover:border-zinc-300"
+                className="flex flex-col justify-between rounded-2xl border border-zinc-200/90 bg-white p-6 sm:p-8 transition-[border-color,box-shadow,transform] duration-200 hover:-translate-y-0.5 hover:border-zinc-300 hover:shadow-[0_10px_28px_-16px_rgba(24,24,27,0.16)]"
               >
                 <div>
                   <div className="flex items-baseline justify-between gap-4">
@@ -221,15 +245,23 @@ export function GroupsHome({
                   </p>
                 </div>
 
-                <div className="mt-8 border-t border-zinc-100 pt-5">
+                <div className="mt-8 space-y-2.5 border-t border-zinc-100 pt-5">
                   <button
                     type="button"
                     onClick={() => onSelectGroup(group.id)}
                     aria-label={`Enter ${group.name}`}
-                    className="inline-flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                    className="inline-flex min-h-11 w-full items-center justify-between gap-3 rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.98] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                   >
                     <span>Enter {group.name}</span>
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDownloadCalendar(group.id)}
+                    className="inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg text-xs text-zinc-500 transition-colors hover:bg-zinc-100/80 hover:text-zinc-900"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Add Mon/Wed/Fri reminder to Calendar</span>
                   </button>
                 </div>
               </article>

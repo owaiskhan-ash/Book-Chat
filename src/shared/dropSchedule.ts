@@ -138,3 +138,125 @@ export function getNextScheduledDrop(
     fullLabel,
   };
 }
+
+export interface RoomAvailabilitySnapshot {
+  active: boolean;
+  availableCount: number;
+  totalCount: number;
+}
+
+/**
+ * Picks the best drop room to open automatically when a user visits the app root:
+ * 1. Currently inside a scheduled 60-minute live window.
+ * 2. Room with the most available unclaimed books right now.
+ * 3. Active room with posted books or host open.
+ * 4. Soonest upcoming scheduled drop.
+ */
+export function pickDefaultDropGroup(
+  nowInput: Date | number,
+  groupStats?: Partial<Record<DropGroupId, RoomAvailabilitySnapshot>>
+): DropGroupId {
+  const nextScheduled = getNextScheduledDrop(nowInput, null);
+  if (nextScheduled.isLiveWindow) {
+    return nextScheduled.group.id;
+  }
+
+  if (groupStats) {
+    const scored = DROP_GROUPS.map((group) => {
+      const stats = groupStats[group.id];
+      const available = stats?.active ? Math.max(0, stats.availableCount) : 0;
+      const active = Boolean(stats?.active);
+      const isSoonest = group.id === nextScheduled.group.id ? 1 : 0;
+      return {
+        id: group.id,
+        available,
+        active: active ? 1 : 0,
+        isSoonest,
+      };
+    });
+
+    scored.sort((a, b) => {
+      if (b.available !== a.available) return b.available - a.available;
+      if (b.active !== a.active) return b.active - a.active;
+      return b.isSoonest - a.isSoonest;
+    });
+
+    if (scored[0] && (scored[0].available > 0 || scored[0].active > 0)) {
+      return scored[0].id;
+    }
+  }
+
+  return nextScheduled.group.id;
+}
+
+function formatIcsLocalDateTime(date: Date): string {
+  const yyyy = date.getFullYear().toString().padStart(4, '0');
+  const mm = (date.getMonth() + 1).toString().padStart(2, '0');
+  const dd = date.getDate().toString().padStart(2, '0');
+  const hh = date.getHours().toString().padStart(2, '0');
+  const min = date.getMinutes().toString().padStart(2, '0');
+  const ss = date.getSeconds().toString().padStart(2, '0');
+  return `${yyyy}${mm}${dd}T${hh}${min}${ss}`;
+}
+
+function formatIcsUtcStamp(date: Date): string {
+  const yyyy = date.getUTCFullYear().toString().padStart(4, '0');
+  const mm = (date.getUTCMonth() + 1).toString().padStart(2, '0');
+  const dd = date.getUTCDate().toString().padStart(2, '0');
+  const hh = date.getUTCHours().toString().padStart(2, '0');
+  const min = date.getUTCMinutes().toString().padStart(2, '0');
+  const ss = date.getUTCSeconds().toString().padStart(2, '0');
+  return `${yyyy}${mm}${dd}T${hh}${min}${ss}Z`;
+}
+
+function escapeIcsText(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+export function buildDropCalendarIcs(params: {
+  groupId: DropGroupId;
+  roomUrl: string;
+  nowInput?: Date | number;
+}): string {
+  const now = params.nowInput ? new Date(params.nowInput) : new Date();
+  const next = getNextScheduledDrop(now, params.groupId);
+  const startDate = new Date(next.targetMs);
+  const endDate = new Date(next.targetMs + LIVE_WINDOW_MS);
+  const cleanUrl = params.roomUrl.trim();
+  const summary = `Book Store for tiny reader (${next.group.name})`;
+  const description = [
+    `Live book drop for ${next.group.name} (${next.group.daysLabel}).`,
+    `Open the live room in 1 tap: ${cleanUrl}`,
+  ].join('\n');
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Book Store for tiny reader//Live Drop Schedule//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:bookstore-${next.group.id}-mwf@tinyreader`,
+    `DTSTAMP:${formatIcsUtcStamp(now)}`,
+    `DTSTART:${formatIcsLocalDateTime(startDate)}`,
+    `DTEND:${formatIcsLocalDateTime(endDate)}`,
+    'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR',
+    `SUMMARY:${escapeIcsText(summary)}`,
+    `DESCRIPTION:${escapeIcsText(description)}`,
+    `URL:${cleanUrl}`,
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'TRIGGER:-PT5M',
+    `DESCRIPTION:${escapeIcsText(`${next.group.name} live book drop starts in 5 minutes`)}`,
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+    '',
+  ];
+
+  return lines.join('\r\n');
+}

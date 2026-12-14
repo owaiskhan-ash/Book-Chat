@@ -55,7 +55,7 @@ export function ChatComposer({
           <button
             type="button"
             onClick={onRequireSignIn}
-            className="min-h-8 sm:min-h-9 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-1 sm:py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+            className="min-h-8 sm:min-h-9 rounded-lg bg-zinc-900 px-3.5 sm:px-4 py-1 sm:py-1.5 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
           >
             Sign In
           </button>
@@ -87,7 +87,7 @@ export function ChatComposer({
           type="submit"
           disabled={disabled || sending}
           aria-label="Send message"
-          className="inline-flex min-h-9 sm:min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-3.5 sm:px-4 py-1.5 sm:py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+          className="inline-flex min-h-9 sm:min-h-11 items-center gap-1.5 rounded-xl bg-zinc-900 px-3.5 sm:px-4 py-1.5 sm:py-2 text-sm font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
         >
           <span>{sending ? 'Sending...' : 'Send'}</span>
           <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />

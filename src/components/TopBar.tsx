@@ -180,7 +180,7 @@ export function TopBar({
             {countdown.isLiveWindow && (
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+                className="animate-aire-live-pulse h-1.5 w-1.5 rounded-full bg-[#15803D] text-[#15803D]"
               />
             )}
             <span>{countdown.compactLabel}</span>
@@ -212,7 +212,7 @@ export function TopBar({
                   data-testid="admin-orders-button"
                   aria-label="Orders and fulfillment board"
                   title="Orders & fulfillment"
-                  className="inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                  className="inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-[border-color,color,transform] duration-150 hover:border-zinc-300 hover:text-zinc-950 active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                 >
                   <Package className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -228,11 +228,11 @@ export function TopBar({
                       : 'Private customer inbox'
                   }
                   title="Private customer inbox"
-                  className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+                  className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-[border-color,color,transform] duration-150 hover:border-zinc-300 hover:text-zinc-950 active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
                 >
                   <Mail className="h-4 w-4" aria-hidden="true" />
                   {adminUnreadInboxCount > 0 && (
-                    <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                    <span className="animate-aire-live-pulse absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
                       {adminUnreadInboxCount > 9 ? '9+' : adminUnreadInboxCount}
                     </span>
                   )}
@@ -252,11 +252,11 @@ export function TopBar({
                   : 'Private messages with host'
               }
               title="Private messages with host"
-              className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-colors hover:border-zinc-300 hover:text-zinc-950 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+              className="relative inline-flex h-8 w-8 md:h-9 md:w-9 items-center justify-center rounded-lg border border-zinc-200/90 bg-white text-zinc-700 transition-[border-color,color,transform] duration-150 hover:border-zinc-300 hover:text-zinc-950 active:scale-[0.96] shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
             >
               <Mail className="h-4 w-4" aria-hidden="true" />
               {unreadDmCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                <span className="animate-aire-live-pulse absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
                   {unreadDmCount > 9 ? '9+' : unreadDmCount}
                 </span>
               )}
@@ -266,7 +266,7 @@ export function TopBar({
           <button
             type="button"
             onClick={handlePrimaryAction}
-            className={`inline-flex min-h-8 md:min-h-10 items-center gap-1.5 rounded-lg px-3 sm:px-4 py-1 md:py-2 text-xs sm:text-sm font-medium transition-colors duration-150 whitespace-nowrap shrink-0 max-w-[118px] sm:max-w-[160px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
+            className={`inline-flex min-h-8 md:min-h-10 items-center gap-1.5 rounded-lg px-3 sm:px-4 py-1 md:py-2 text-xs sm:text-sm font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 max-w-[118px] sm:max-w-[160px] truncate focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 ${
               showBuyerCartAction
                 ? 'bg-[#15803D] text-white hover:bg-emerald-800'
                 : isQuietAccountButton
@@ -297,7 +297,7 @@ export function TopBar({
           {countdown.isLiveWindow && (
             <span
               aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-full bg-[#15803D]"
+              className="animate-aire-live-pulse h-1.5 w-1.5 rounded-full bg-[#15803D] text-[#15803D]"
             />
           )}
           <span>{countdown.compactLabel}</span>

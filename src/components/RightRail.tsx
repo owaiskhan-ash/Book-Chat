@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type RefObject } from 'react';
-import { Check, Copy, Link2, LogOut, Mail, MessageCircle, Package, RotateCcw } from 'lucide-react';
+import { Bell, BellRing, CalendarPlus, Check, Copy, Link2, LogOut, Mail, MessageCircle, Package, RotateCcw } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallBanner';
 import {
   buildBuyerInviteUrl,
   buildWhatsAppCartMessage,
@@ -35,9 +36,16 @@ interface RightRailProps {
   drafts: BookDraftItem[];
   publishingDraftId: string | null;
   adminUnreadInboxCount?: number;
+  dropAlertsEnabled?: boolean;
+  pwaInstalled?: boolean;
+  pwaInstallable?: boolean;
+  pwaIsIOS?: boolean;
   nameInputRef?: RefObject<HTMLInputElement | null>;
   onSelectGroup: (groupId: DropGroupId) => void;
   onGoHome: () => void;
+  onToggleDropAlerts?: () => void;
+  onDownloadCalendar?: (groupId: DropGroupId) => void;
+  onInstallPWA?: () => Promise<boolean>;
   onDisplayNameChange: (name: string) => void;
   onSaveUserWhatsapp: (
     whatsappNumber: string
@@ -77,9 +85,16 @@ export function RightRail({
   drafts,
   publishingDraftId,
   adminUnreadInboxCount = 0,
+  dropAlertsEnabled = false,
+  pwaInstalled = false,
+  pwaInstallable = false,
+  pwaIsIOS = false,
   nameInputRef,
   onSelectGroup,
   onGoHome,
+  onToggleDropAlerts,
+  onDownloadCalendar,
+  onInstallPWA,
   onDisplayNameChange,
   onSaveUserWhatsapp,
   onSaveHostWhatsapp,
@@ -235,6 +250,51 @@ export function RightRail({
           })}
         </div>
         <p className="mt-2 text-xs text-zinc-500">{activeGroup.daysLabel}</p>
+
+        {/* 1-tap Drop Alerts, Calendar Reminder, and Home Screen App Install */}
+        <div className="mt-3.5 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            {onToggleDropAlerts && (
+              <button
+                type="button"
+                onClick={onToggleDropAlerts}
+                aria-pressed={dropAlertsEnabled}
+                data-testid="rail-drop-alerts-btn"
+                className={`inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-[border-color,background-color,color,transform] duration-150 active:scale-[0.97] whitespace-nowrap ${
+                  dropAlertsEnabled
+                    ? 'border-emerald-300 bg-emerald-50/70 text-[#15803D]'
+                    : 'border-zinc-200/90 bg-white text-zinc-700 hover:border-zinc-300 hover:text-zinc-950'
+                }`}
+              >
+                {dropAlertsEnabled ? (
+                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+                )}
+                <span>{dropAlertsEnabled ? 'Alerts On' : 'Drop Alerts'}</span>
+              </button>
+            )}
+            {onDownloadCalendar && (
+              <button
+                type="button"
+                onClick={() => onDownloadCalendar(activeGroup.id)}
+                data-testid="rail-calendar-btn"
+                className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-[border-color,background-color,color,transform] duration-150 hover:border-zinc-300 hover:text-zinc-950 active:scale-[0.97] whitespace-nowrap"
+              >
+                <CalendarPlus className="h-3.5 w-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+                <span>Calendar</span>
+              </button>
+            )}
+          </div>
+          {onInstallPWA && (
+            <PWAInstallButton
+              isInstalled={pwaInstalled}
+              isInstallable={pwaInstallable}
+              isIOS={pwaIsIOS}
+              onInstall={onInstallPWA}
+            />
+          )}
+        </div>
       </section>
 
       {/* Identity & WhatsApp */}
@@ -251,7 +311,7 @@ export function RightRail({
               type="button"
               disabled={signingIn}
               onClick={onSignIn}
-              className="mt-4 min-h-10 w-full rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
+              className="mt-4 min-h-10 w-full rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] disabled:opacity-60 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900"
             >
               {signingIn ? 'Connecting...' : 'Sign In & Register'}
             </button>
@@ -298,7 +358,7 @@ export function RightRail({
                       <button
                         type="button"
                         onClick={onOpenAdminOrders}
-                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 whitespace-nowrap"
+                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,background-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.97] whitespace-nowrap"
                       >
                         <Package className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
                         <span>Orders</span>
@@ -308,12 +368,12 @@ export function RightRail({
                       <button
                         type="button"
                         onClick={onOpenAdminInbox}
-                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-50 whitespace-nowrap"
+                        className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,background-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.97] whitespace-nowrap"
                       >
                         <Mail className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
                         <span>Inbox</span>
                         {adminUnreadInboxCount > 0 && (
-                          <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
+                          <span className="animate-aire-live-pulse flex h-4 min-w-4 items-center justify-center rounded-full bg-[#15803D] px-1 font-mono text-[10px] font-semibold leading-none text-white">
                             {adminUnreadInboxCount > 9 ? '9+' : adminUnreadInboxCount}
                           </span>
                         )}
@@ -596,7 +656,7 @@ export function RightRail({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="send-cart-whatsapp-btn"
-                  className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
+                  className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-emerald-800 active:scale-[0.97] whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
                 >
                   <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Send Cart on WhatsApp</span>
@@ -606,7 +666,7 @@ export function RightRail({
                   <button
                     type="button"
                     onClick={onOpenCheckout}
-                    className="inline-flex min-h-9 w-full items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-400 hover:text-zinc-950 whitespace-nowrap"
+                    className="inline-flex min-h-9 w-full items-center justify-center rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,color,transform] duration-150 hover:border-zinc-400 hover:text-zinc-950 active:scale-[0.97] whitespace-nowrap"
                   >
                     Quick Checkout &amp; Delivery
                   </button>

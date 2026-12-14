@@ -33,6 +33,7 @@ import {
   type FulfillmentStatus,
 } from '../shared/dropEngine';
 import type { SelectedCustomer } from '../hooks/useCustomerMessaging';
+import { ModalListSkeleton } from './LoadingSkeletons';
 
 interface AdminOrdersModalProps {
   open: boolean;
@@ -252,7 +253,7 @@ export function AdminOrdersModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
+      className="animate-aire-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -260,7 +261,7 @@ export function AdminOrdersModal({
         aria-modal="true"
         aria-labelledby="admin-orders-title"
         data-testid="admin-orders-modal"
-        className="flex max-h-[92vh] w-full sm:max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
+        className="animate-aire-sheet flex max-h-[92vh] w-full sm:max-w-3xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -398,9 +399,7 @@ export function AdminOrdersModal({
           )}
 
           {loading ? (
-            <p className="py-12 text-center text-sm text-zinc-400">
-              Loading customer orders...
-            </p>
+            <ModalListSkeleton rows={4} />
           ) : filteredOrders.length === 0 ? (
             <div className="rounded-xl border border-zinc-200/80 bg-white px-5 py-12 text-center">
               <Package className="mx-auto h-5 w-5 text-zinc-400" aria-hidden="true" />

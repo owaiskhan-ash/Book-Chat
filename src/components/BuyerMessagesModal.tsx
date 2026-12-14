@@ -5,6 +5,7 @@ import {
   type DirectMessageItem,
 } from '../shared/dropEngine';
 import { formatTime } from '../utils/ephemeralCache';
+import { MessagesThreadSkeleton } from './LoadingSkeletons';
 
 interface BuyerMessagesModalProps {
   open: boolean;
@@ -66,7 +67,7 @@ export function BuyerMessagesModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
+      className="animate-aire-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -74,7 +75,7 @@ export function BuyerMessagesModal({
         aria-modal="true"
         aria-labelledby="buyer-messages-title"
         data-testid="buyer-messages-modal"
-        className="flex max-h-[85vh] w-full sm:max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
+        className="animate-aire-sheet flex max-h-[85vh] w-full sm:max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-zinc-200/80 px-5 py-4">
@@ -102,9 +103,7 @@ export function BuyerMessagesModal({
 
         <div className="flex-1 overflow-y-auto bg-[#EAE7E1] px-4 py-4 space-y-3.5">
           {loading ? (
-            <p className="py-8 text-center text-xs text-zinc-500">
-              Loading messages...
-            </p>
+            <MessagesThreadSkeleton />
           ) : messages.length === 0 ? (
             <div className="rounded-xl border border-zinc-300/70 bg-white/85 px-4 py-6 text-center">
               <p className="text-sm font-medium text-zinc-800">
@@ -171,7 +170,7 @@ export function BuyerMessagesModal({
             <button
               type="submit"
               disabled={sending || !draftText.trim()}
-              className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] disabled:opacity-50 whitespace-nowrap"
             >
               <span>{sending ? 'Sending...' : 'Send'}</span>
               <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />

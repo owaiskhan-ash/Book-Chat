@@ -97,7 +97,7 @@ export function StickyCartBar({
           <button
             type="button"
             onClick={onOpenCheckout}
-            className="min-h-9 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:text-zinc-950 whitespace-nowrap"
+            className="min-h-9 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-800 transition-[border-color,color,transform] duration-150 hover:border-zinc-300 hover:text-zinc-950 active:scale-[0.97] whitespace-nowrap"
           >
             Checkout
           </button>
@@ -106,7 +106,7 @@ export function StickyCartBar({
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Send cart on WhatsApp"
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-emerald-800 whitespace-nowrap"
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-emerald-800 active:scale-[0.97] whitespace-nowrap"
           >
             <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">WhatsApp</span>

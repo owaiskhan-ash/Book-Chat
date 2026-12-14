@@ -5,6 +5,7 @@ import {
   type DirectMessageThreadItem,
 } from '../shared/dropEngine';
 import { formatTime } from '../utils/ephemeralCache';
+import { ModalListSkeleton } from './LoadingSkeletons';
 
 interface AdminInboxModalProps {
   open: boolean;
@@ -81,7 +82,7 @@ export function AdminInboxModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
+      className="animate-aire-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -89,7 +90,7 @@ export function AdminInboxModal({
         aria-modal="true"
         aria-labelledby="admin-inbox-title"
         data-testid="admin-inbox-modal"
-        className="flex max-h-[88vh] w-full sm:max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
+        className="animate-aire-sheet flex max-h-[88vh] w-full sm:max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -181,9 +182,9 @@ export function AdminInboxModal({
         {/* Thread list */}
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-200/75">
           {loading ? (
-            <p className="py-12 text-center text-sm text-zinc-400">
-              Loading private conversations...
-            </p>
+            <div className="px-5 py-3 sm:px-6">
+              <ModalListSkeleton rows={4} />
+            </div>
           ) : filteredThreads.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <Mail className="mx-auto h-5 w-5 text-zinc-400" aria-hidden="true" />

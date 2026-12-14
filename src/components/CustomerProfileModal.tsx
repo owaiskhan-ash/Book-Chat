@@ -23,6 +23,7 @@ import {
 } from '../shared/dropEngine';
 import type { SelectedCustomer } from '../hooks/useCustomerMessaging';
 import { formatTime } from '../utils/ephemeralCache';
+import { MessagesThreadSkeleton, ModalListSkeleton } from './LoadingSkeletons';
 
 interface CustomerProfileModalProps {
   customer: SelectedCustomer | null;
@@ -138,7 +139,7 @@ export function CustomerProfileModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
+      className="animate-aire-backdrop fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/35 p-0 sm:p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
@@ -146,7 +147,7 @@ export function CustomerProfileModal({
         aria-modal="true"
         aria-labelledby="customer-profile-title"
         data-testid="customer-profile-modal"
-        className="flex max-h-[90vh] w-full sm:max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
+        className="animate-aire-sheet flex max-h-[90vh] w-full sm:max-w-lg flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -261,9 +262,7 @@ export function CustomerProfileModal({
             )}
 
             {historyLoading ? (
-              <p className="py-10 text-center text-sm text-zinc-400">
-                Loading purchases across 12 PM &amp; 10 PM rooms...
-              </p>
+              <ModalListSkeleton rows={3} />
             ) : summary.purchases.length === 0 ? (
               <div className="rounded-xl border border-zinc-200/80 bg-[#FAF9F7] px-4 py-8 text-center">
                 <BookOpen className="mx-auto h-5 w-5 text-zinc-400" aria-hidden="true" />
@@ -404,9 +403,7 @@ export function CustomerProfileModal({
               </div>
 
               {messagesLoading ? (
-                <p className="py-8 text-center text-xs text-zinc-500">
-                  Loading private messages...
-                </p>
+                <MessagesThreadSkeleton />
               ) : directMessages.length === 0 ? (
                 <div className="rounded-xl border border-zinc-300/70 bg-white/80 px-4 py-6 text-center">
                   <p className="text-sm font-medium text-zinc-800">
@@ -484,7 +481,7 @@ export function CustomerProfileModal({
                 <button
                   type="submit"
                   disabled={sendingMessage || !draftText.trim()}
-                  className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 whitespace-nowrap"
+                  className="inline-flex min-h-10 items-center gap-1 rounded-xl bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white transition-[background-color,transform] duration-150 hover:bg-zinc-800 active:scale-[0.97] disabled:opacity-50 whitespace-nowrap"
                 >
                   <span>{sendingMessage ? 'Sending...' : 'Send'}</span>
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />

@@ -8,7 +8,8 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'ashketchupkeke@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAILS = ['ashketchupkeke@gmail.com', 'mani.sharma51@gmail.com'] as const;
+export const BOOTSTRAP_ADMIN_EMAIL = BOOTSTRAP_ADMIN_EMAILS[0];
 export const LIVE_ROOM_ID = 'live';
 
 export enum OperationType {

@@ -25,7 +25,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
-  BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_ADMIN_EMAILS,
   db,
   googleProvider,
   handleFirestoreError,
@@ -370,7 +370,9 @@ export function useLiveDropRoom(activeGroupId: DropGroupId | null) {
 
       let adminFlag =
         nextUser.emailVerified &&
-        nextUser.email === BOOTSTRAP_ADMIN_EMAIL;
+        (BOOTSTRAP_ADMIN_EMAILS as readonly string[]).includes(
+          nextUser.email ?? ''
+        );
 
       if (!adminFlag && nextUser.emailVerified) {
         const adminPath = `admins/${nextUser.uid}`;

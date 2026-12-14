@@ -17,6 +17,7 @@ interface MockAuth {
 
 const REQUEST_TIME = 1_700_000_000_000;
 const BOOTSTRAP_ADMIN_EMAIL = 'ashketchupkeke@gmail.com';
+const BOOTSTRAP_ADMIN_EMAILS = [BOOTSTRAP_ADMIN_EMAIL, 'mani.sharma51@gmail.com'];
 const ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const CLAIM_CODE_REGEX = /^AR-[0-9]{4}$/;
 const HTTPS_URL_REGEX = /^https:\/\/.+$/;
@@ -37,7 +38,7 @@ function isAdmin(auth: MockAuth | null, adminUids: Set<string>): boolean {
   return (
     isVerifiedUser(auth) &&
     auth !== null &&
-    (auth.email === BOOTSTRAP_ADMIN_EMAIL || adminUids.has(auth.uid))
+    (BOOTSTRAP_ADMIN_EMAILS.includes(auth.email) || adminUids.has(auth.uid))
   );
 }
 
@@ -313,6 +314,12 @@ function canCreateAdminRecord(auth: MockAuth | null, adminUids: Set<string>, adm
 const adminAuth: MockAuth = {
   uid: 'admin-uid-1',
   email: BOOTSTRAP_ADMIN_EMAIL,
+  emailVerified: true,
+};
+
+const maniAdminAuth: MockAuth = {
+  uid: 'admin-uid-2',
+  email: 'mani.sharma51@gmail.com',
   emailVerified: true,
 };
 
@@ -735,6 +742,7 @@ test('Delivery PII isolation, admin-only drafts, and pinnedNote guards match har
   // Admin-only drafts & pinnedNote guards
   assert.equal(isAdmin(buyerA, emptyAdmins), false);
   assert.equal(isAdmin(adminAuth, emptyAdmins), true);
+  assert.equal(isAdmin(maniAdminAuth, emptyAdmins), true);
 
   // Private /users/{userId} WhatsApp profile PII isolation
   const WHATSAPP_REGEX = /^\+?[0-9]{7,15}$/;
@@ -787,6 +795,7 @@ test('Rules file contains mandatory Eight Pillars guards and matches updated blu
   assert.match(rulesText, /isValidDeliveryDetails\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidDropPhoto\(incoming\(\), roomId\)/);
   assert.match(rulesText, /isValidWaitlistEntry\(incoming\(\), roomId\)/);
+  assert.match(rulesText, /request\.auth\.token\.email in \['ashketchupkeke@gmail\.com', 'mani\.sharma51@gmail\.com'\]/);
   assert.doesNotMatch(rulesText, /isExistingHoldExpired/);
   assert.match(rulesText, /affectedKeys\(\)\.hasOnly/);
   assert.match(rulesText, /'pinnedNote'/);
